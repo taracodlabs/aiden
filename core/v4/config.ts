@@ -40,6 +40,7 @@ export type ApprovalMode = 'manual' | 'smart' | 'off';
 
 export interface AidenConfig {
   model: {
+    reasoningEffort?: import('../../providers/v4/reasoningSelection').ReasoningEffort | null;
     provider: string;
     modelId: string;
     context_length?: number;

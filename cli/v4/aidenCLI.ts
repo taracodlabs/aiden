@@ -28,6 +28,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { Command } from 'commander';
+import { receiveDesktopCredentialKeys } from '../../core/v4/auth/desktopCredentialKeys';
+import { readReasoningEffort } from '../../providers/v4/reasoningSelection';
 import { promises as fs, watch as fsWatch, existsSync } from 'node:fs';
 import path from 'node:path';
 
@@ -82,6 +84,7 @@ import { CapabilityManagementAuthority } from '../../core/v4/capabilities/manage
 import { DockerCapabilityProcessHost } from '../../core/v4/capabilities/processHost';
 import { CapabilityRuntime } from '../../core/v4/capabilities/runtime';
 import { createCapabilityStore } from '../../core/v4/capabilities/store';
+import { ManagedClient } from '../../core/v4/product/managedClient';
 import { createIntegrationRuntime, integrationLocalScope } from '../../core/v4/integrations/runtime';
 import { SecretAuthority } from '../../core/v4/integrations/secretAuthority';
 import {
@@ -405,6 +408,7 @@ export interface MainOptions {
    * NullAdapter so first-run setup remains available without pretending chat
    * execution is configured. One-shot/headless query callers still fail. */
   allowUnconfiguredRecovery?: boolean;
+  probeConfiguredLocalOnly?: boolean;
   workbenchTrustLevel?: () => AutonomyLevel;
   /** Process-local truth for whether a canonical Automation dispatcher is active. */
   automationSchedulerReady?: () => boolean;
@@ -686,7 +690,10 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     .option('--port <n>', 'Port to bind on 127.0.0.1 (default 4280)', (v: string) => Number.parseInt(v, 10))
     .option('--no-open', 'Do not auto-open the browser (just print the URL)')
     .action(async (cmdOpts: { port?: number; open?: boolean }) => {
+      await receiveDesktopCredentialKeys();
       const { startWorkbenchBridge } = await import('../../core/v4/workbench/bridgeServer');
+      const { WorkbenchContinuationStore } = await import('../../core/v4/workbench/continuationStore');
+      const { inspectDevelopmentEnvironment } = await import('../../core/v4/workbench/developmentEnvironment');
       const { createWorkbenchTrustPort } = await import('../../core/v4/workbench/trustMode');
       const { openBrowser }          = await import('../../core/v4/workbench/openBrowser');
       const { createSessionLister }  = await import('../../core/v4/workbench/sessionList');
@@ -741,7 +748,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
          VALUES (?, ?, ?, ?, ?, ?)`,
       ).run(workbenchInstanceId, process.pid, os.hostname(), workbenchStartedAt, workbenchStartedAt, VERSION);
       const sessionStore = new SessionStore(paths.sessionsDb);
-      const sessions = createSessionLister(sessionStore, 40, jobEngine);
+      const sessions = createSessionLister(sessionStore, 40, jobEngine, process.cwd());
       // WRITE path: a per-launch token gates it, and the task is only ENQUEUED
       // onto the daemon's safe job path (manual trigger → dispatcher runs it
       // under the default safe-only policy: risky/mutating tools auto-denied).
@@ -758,11 +765,11 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         resolveModelBinding(sessionId) {
           const session = sessionId ? sessionStore.getSession(sessionId) : null;
           if (session?.providerId && session.modelId) {
-            return { provider: session.providerId, model: session.modelId, source: 'session' };
+            return { provider: session.providerId, model: session.modelId, reasoningEffort: readReasoningEffort(session.providerId, session.modelId, session.metadata?.reasoningEffort) ?? undefined, source: 'session' };
           }
           const configured = new ConfigManager(paths).loadSync();
           return configured.model?.provider && configured.model.modelId
-            ? { provider: configured.model.provider, model: configured.model.modelId, source: 'default' }
+            ? { provider: configured.model.provider, model: configured.model.modelId, reasoningEffort: readReasoningEffort(configured.model.provider, configured.model.modelId, configured.model.reasoningEffort) ?? undefined, source: 'default' }
             : null;
         },
         async validateModelBinding(binding) {
@@ -789,6 +796,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
           jobEngineOverride: jobEngine,
           actionAuthorityOverride: actionAuthority,
           allowUnconfiguredRecovery: true,
+          probeConfiguredLocalOnly: true,
           workbenchTrustLevel: readTrustLevel,
           automationSchedulerReady: () => executionHost?.snapshot().available === true,
         });
@@ -961,7 +969,12 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         entitlementPublicKey: TEST_ENTITLEMENT_PUBLIC_KEY,
         serviceOrigin: process.env.AIDEN_BILLING_ORIGIN ?? '',
       });
-      const automationScheduler = createAutomationScheduler({ db, triggerBus, maxPerScan: 100 });
+      const automationScheduler = createAutomationScheduler({
+        db, triggerBus, maxPerScan: 100,
+        onExpiredOneShot: ({ automationId, scheduledFor, latenessMs }) => {
+          console.warn(`[automations] One-shot ${automationId} due at ${scheduledFor} expired after ${latenessMs} ms; no Job was dispatched.`);
+        },
+      });
       const scanAutomations = (): void => {
         try { automationScheduler.scanDue(); }
         catch { /* readiness/history surfaces the durable issue without killing Workbench */ }
@@ -1017,8 +1030,16 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         root: nodePath.join(paths.root, 'workbench'),
         artifacts: workbenchRuntime?.replArtifactStore,
         artifactCwd: process.cwd(),
+        artifactWorkspace(artifact) {
+          const runJobId = artifact.runId === null ? null : runStore.get(artifact.runId)?.taskId ?? null;
+          if (artifact.taskId && runJobId && artifact.taskId !== runJobId) return null;
+          const jobId = artifact.taskId ?? runJobId;
+          return jobId ? jobEngine.getJob(jobId)?.workspaceId ?? null : null;
+        },
       });
       const bridge   = await startWorkbenchBridge({
+        continuation: new WorkbenchContinuationStore(db, process.cwd()),
+        developmentEnvironment: () => inspectDevelopmentEnvironment(),
         reader: runStore,
         sessions,
         enqueue: executionHost ? enqueue : undefined,
@@ -1073,6 +1094,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         },
         apps: appsPort,
         account: workbenchIntegrationRuntime.accountClient,
+        managedAccount: workbenchIntegrationRuntime.managedClient,
         externalProtocols,
         mcpManagement,
         automations: automationsPort,
@@ -1210,6 +1232,14 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
       };
       process.on('SIGINT',  shutdown);
       process.on('SIGTERM', shutdown);
+      if (process.env.AIDEN_DESKTOP_WORKBENCH === '1' && process.send) {
+        process.on('message', (message) => {
+          if (typeof message === 'object' && message !== null && 'type' in message
+            && message.type === 'aiden-workbench-shutdown') shutdown();
+        });
+        process.once('disconnect', shutdown);
+        process.send({ type: 'aiden-workbench-ready', port: bridge.port });
+      }
     });
 
   program
@@ -1490,7 +1520,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   // v4.5 Phase 6 — `aiden cron` top-level surface (mirrors slash command).
   program
     .command('cron <action> [args...]')
-    .description('Scheduled jobs. Actions: add, list, show, remove, enable, disable, run, logs.')
+    .description('Scheduled jobs. Actions: add, list, status, show, remove, enable, disable, run, logs.')
     .option('--label <name>',            'job label (alphanumeric/dash/underscore)')
     .option('--schedule <expr>',         'cron expr ("0 9 * * *") / interval ("every 5m") / ISO timestamp')
     .option('--command <cmd>',           'shell command to run')
@@ -2052,7 +2082,7 @@ export async function buildAgentRuntime(
   //   4. moat-boot test fixtures that stub `providers.fake.apiKey`
   //      inline in config.yaml count as configured — `isFreshInstall`
   //      already returns false for them so `wizardNeeded` stays false.
-  const detection = await detectAvailableProviders({ paths });
+  const detection = await detectAvailableProviders({ paths, probeConfiguredLocalOnly: opts.probeConfiguredLocalOnly });
   const configuredProviderBroken =
     !!detection.configProvider &&
     !detection.configuredProviderHasCredentials;
@@ -2316,7 +2346,11 @@ export async function buildAgentRuntime(
     db: replDb,
     rootDir: path.join(paths.root, 'secrets'),
   });
+  const managed = process.env.AIDEN_MANAGED_TEST === '1' ? new ManagedClient({
+    db: replDb, secrets: providerSecretAuthority, scope: integrationScope, origin: () => process.env.AIDEN_BILLING_ORIGIN,
+  }) : undefined;
   const resolver = new RuntimeResolver(credentialResolver, {
+    managed,
     secureCredentialResolver: createSecureProviderCredentialResolver({
       secrets: providerSecretAuthority,
       scope: integrationScope,
@@ -2588,6 +2622,7 @@ export async function buildAgentRuntime(
     scope: integrationScope,
     secrets: providerSecretAuthority,
   });
+  if (managed) integrationRuntime.managedClient = managed;
   const resolveToolInteraction = (name: string) =>
     toolRegistry.get(name)?.interaction;
 
@@ -3806,6 +3841,7 @@ export async function buildAgentRuntime(
     workbenchTrustLevel: opts.workbenchTrustLevel,
     paths,
     resolver,
+    providerConfig: config,
     fallbackAdapter: adapter,
     toolRegistry,
     toolExecutor,
@@ -5441,6 +5477,10 @@ async function runModelSubcommand(spec: string | undefined, opts: MainOptions): 
   if (!result) {
     out('No model selected.\n');
     return;
+  }
+  if (config.getValue('model.reasoningEffort') != null
+    && (config.get('model.provider') !== result.providerId || config.get('model.modelId') !== result.modelId)) {
+    config.set('model.reasoningEffort', null);
   }
   config.set('model.provider', result.providerId);
   config.set('model.modelId', result.modelId);

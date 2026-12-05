@@ -1,4 +1,5 @@
 import type { SystemReadinessItem, SystemReadinessProjection, WorkbenchArtifact } from './aidenClient';
+import { presentReadinessItem } from './readinessPresentation';
 
 export type WorkbenchAppearance = 'system' | 'light' | 'dark' | 'midnight' | 'warm';
 export type WorkbenchDensity = 'comfortable' | 'compact';
@@ -54,7 +55,7 @@ export type SanitizedDiagnosticInput = {
 
 export function buildSanitizedDiagnosticSummary(input: SanitizedDiagnosticInput): string {
   const readiness = input.readiness.items.map((item) => (
-    `${item.title ?? item.id}: ${item.ready || item.healthy ? 'ready' : 'needs attention'}`
+    `${item.title ?? item.id}: ${presentReadinessItem(item).label.toLowerCase()}`
   ));
   return [
     'Aiden Workbench diagnostic summary',

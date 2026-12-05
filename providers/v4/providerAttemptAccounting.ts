@@ -103,6 +103,10 @@ export function runWithProviderUsageContext<T>(
   return usageContextStorage.run(context, fn);
 }
 
+export function currentProviderUsageContext(): ProviderCallUsageContext | undefined {
+  return usageContextStorage.getStore();
+}
+
 export function createLogicalProviderCallId(): string {
   return randomUUID();
 }

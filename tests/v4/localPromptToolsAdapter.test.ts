@@ -57,9 +57,63 @@ describe('LocalPromptToolsAdapter', () => {
     const body = JSON.parse(init.body);
     expect(body.model).toBe('llama3.2');
     expect(body.stream).toBe(false);
+    expect(body.truncate).toBe(false);
+    expect(body.shift).toBe(false);
     expect(body.tools).toBeUndefined();
     expect(body.messages).toEqual([{ role: 'user', content: 'hi' }]);
   });
+
+  it('propagates a streamed context error without emitting success or tools', async () => {
+    fetchMock.mockResolvedValueOnce(makeResponse(JSON.stringify({
+      error: 'the input length exceeds the context length', status: 400,
+    }) + '\n'));
+    const adapter = new LocalPromptToolsAdapter(baseOptions);
+    const observed: unknown[] = [];
+    const consume = async () => {
+      for await (const event of adapter.callStream({ messages: [userMsg('hello')], tools })) {
+        observed.push(event);
+      }
+    };
+    await expect(consume()).rejects.toMatchObject({ retryable: false });
+    expect(observed).toEqual([]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      stream: true, truncate: false, shift: false,
+    });
+  });
+
+
+  it.each(['', '{"done":false,"message":{"content":"partial"}}\n', 'not-json\n', 'null\n'])(
+    'rejects incomplete or malformed stream %j without successful termination', async (body) => {
+      fetchMock.mockResolvedValueOnce(makeResponse(body));
+      const events: string[] = [];
+      const run = async () => {
+        for await (const event of new LocalPromptToolsAdapter(baseOptions).callStream({
+          messages: [userMsg('fixture')], tools,
+        })) events.push(event.type);
+      };
+      await expect(run()).rejects.toBeInstanceOf(ProviderError);
+      expect(events).not.toContain('done');
+      expect(events).not.toContain('tool_call');
+    },
+  );
+
+  it('accepts a complete NDJSON terminal frame without a line break', async () => {
+    fetchMock.mockResolvedValueOnce(makeResponse('{"done":false,"message":{"content":"OK"}}\n{"done":true}'));
+    const events = [];
+    for await (const event of new LocalPromptToolsAdapter(baseOptions).callStream({
+      messages: [userMsg('fixture')], tools: [],
+    })) events.push(event);
+    expect(events.map(event => event.type)).toEqual(['delta', 'done']);
+    expect(events.at(-1)).toMatchObject({ output: { content: 'OK', finishReason: 'stop' } });
+  });
+
+  it.each([{done: false, message: {content: 'partial'}}, {done: true}, null, {error: 'fixture error'}])(
+    'rejects invalid non-streaming reply %j', async (body) => {
+      fetchMock.mockResolvedValueOnce(makeResponse(body));
+      await expect(new LocalPromptToolsAdapter(baseOptions).call({ messages: [userMsg('fixture')], tools: [] }))
+        .rejects.toBeInstanceOf(ProviderError);
+    },
+  );
 
   it('2. tool catalog injected into system message when tools provided', async () => {
     fetchMock.mockResolvedValueOnce(
@@ -241,6 +295,36 @@ describe('LocalPromptToolsAdapter', () => {
     expect(assistantMsg.role).toBe('assistant');
     expect(assistantMsg.content).toContain('<tool_call>');
     expect(assistantMsg.content).toContain('get_time');
+  });
+
+  it('allows a cold model to return headers after two minutes, with a bounded deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const reply = () => makeResponse({ message: { role: 'assistant', content: 'ready' }, done: true });
+      fetchMock.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(reply()), 150_000)));
+      const adapter = new LocalPromptToolsAdapter(baseOptions);
+      const response = adapter.call({ messages: [userMsg('hi')], tools: [] });
+      const completed = expect(response).resolves.toMatchObject({ content: 'ready' });
+      await vi.advanceTimersByTimeAsync(150_000);
+      await completed;
+
+      fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+      const expired = expect(adapter.call({ messages: [userMsg('hi')], tools: [] })).rejects.toBeInstanceOf(ProviderError);
+      await vi.advanceTimersByTimeAsync(240_000);
+      await expired;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a model memory limit without repeating the request or showing raw provider data', async () => {
+    fetchMock.mockResolvedValueOnce(makeResponse({ error: 'memory layout cannot be allocated PRIVATE_FIXTURE' }, { status: 500 }));
+    const adapter = new LocalPromptToolsAdapter({ ...baseOptions, maxRetries: 1 });
+    const failure = await adapter.call({ messages: [userMsg('hi')], tools: [] }).catch((error: ProviderError) => error);
+    expect(failure).toBeInstanceOf(ProviderError);
+    expect((failure as ProviderError).message).toMatch(/available RAM or GPU memory is insufficient/);
+    expect((failure as ProviderError).message).not.toContain('PRIVATE_FIXTURE');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('11. timeout throws ProviderError (wrapping abort)', async () => {

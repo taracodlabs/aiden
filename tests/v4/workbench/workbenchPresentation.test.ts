@@ -113,6 +113,25 @@ describe('Workbench product presentation', () => {
     );
   });
 
+  it('gives specific next steps for provider failures without presenting upstream text', () => {
+    const cases = [
+      ['ProviderError: request failed (401): invalid_api_key synthetic-credential', 'rejected its credentials'],
+      ['ProviderError: request failed (404): model_not_found', 'selected model is unavailable'],
+      ['ProviderError: request failed (429): insufficient_quota', 'allowance is exhausted'],
+      ['ProviderRateLimitError: rate limit', 'rate-limiting requests'],
+      ['ProviderPhaseTimeoutError: request exceeded total timeout', 'provider timed out'],
+      ['ProviderError: context length exceeded', 'context window'],
+      ['ProviderError: incomplete stream', 'response was incomplete'],
+    ];
+    for (const [error, hint] of cases) {
+      const visible = presentAssistantContent('Partial answer\n\n' + error);
+      expect(visible).toContain('Partial answer');
+      expect(visible).toContain(hint);
+      expect(visible).not.toContain(error);
+    }
+    expect(presentAssistantContent('Here is how the ProviderError class works.')).toContain('ProviderError class');
+  });
+
   it('deduplicates attention by stable authority identity', () => {
     const attention = projectAttentionItems({
       jobs: [

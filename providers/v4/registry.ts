@@ -162,7 +162,8 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
     hasFreeTier: false,
     docsUrl: 'https://docs.anthropic.com/',
     supportsToolCalling: true,
-    modelIds: ['claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5-20251001'],
+    modelIds: ['claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5-20251001',
+      'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
   },
   openai: {
     id: 'openai',
@@ -170,13 +171,13 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
     apiMode: 'codex_responses',
     baseUrl: 'https://api.openai.com/v1',
     apiKeyEnvVar: 'OPENAI_API_KEY',
-    description: 'Direct OpenAI API access — GPT-5 family via /v1/responses.',
+    description: 'Direct OpenAI API access via /v1/responses.',
     tier: 'paid',
     billingTier: 'paid',
     hasFreeTier: false,
     docsUrl: 'https://platform.openai.com/docs/',
     supportsToolCalling: true,
-    modelIds: ['gpt-5.4', 'gpt-5.2', 'gpt-5-codex', 'gpt-5-nano'],
+    modelIds: ['gpt-5.4', 'gpt-5.2', 'gpt-5-codex', 'gpt-5-nano', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'],
   },
 
   // ─── Free / freemium APIs ────────────────────────────────────────────────

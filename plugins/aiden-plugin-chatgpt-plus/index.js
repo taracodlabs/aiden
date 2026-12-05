@@ -107,6 +107,8 @@ function buildPollingUa(outer, deadlineAt, now = Date.now) {
   let reminderShown = false;
   let started = now();
   return {
+    signal: outer.signal,
+    onAuthorization: outer.onAuthorization?.bind(outer),
     log: outer.log.bind(outer),
     openBrowser: outer.openBrowser.bind(outer),
     prompt: outer.prompt.bind(outer),
@@ -189,6 +191,8 @@ function buildProvider(authHelpers) {
             ua.log(line);
           },
           openBrowser: ua.openBrowser.bind(ua),
+          signal: ua.signal,
+          onAuthorization: ua.onAuthorization?.bind(ua),
           prompt: ua.prompt.bind(ua),
           sleep: ua.sleep.bind(ua),
         },

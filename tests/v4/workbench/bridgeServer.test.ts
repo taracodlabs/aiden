@@ -846,6 +846,46 @@ describe('Workbench durable Job projections', () => {
     await b.close();
   });
 
+  it('recovers only surviving user-visible deltas from a completed attempt with no final reply event', async () => {
+    const engine = createJobEngine({ db });
+    const admitted = engine.submitJob({
+      entryPoint: 'workbench', source: 'test', sessionId: 'session_stream_recovery',
+      instanceId: 'inst-1', idempotencyNamespace: 'projection', idempotencyKey: 'stream-recovery',
+      goal: 'reopen a streamed reply',
+    });
+    const bridge = await startWorkbenchBridge({ reader: runStore, jobs: engine, token: PROJECTION_TOKEN, port: 0 });
+    const route = `/api/jobs/${admitted.jobId}/projection?attemptId=${admitted.attemptId}&runId=${admitted.runId}`;
+    const project = async () => JSON.parse((await httpGet(bridge.port, route, { 'x-workbench-token': PROJECTION_TOKEN })).body);
+    const emit = (kind: string, text: string, visibility: 'user' | 'model' = 'user') =>
+      runStore.emitEventRich({
+        runId: admitted.runId, category: 'assistant', kind, name: kind.replace('.', '_'),
+        payload: { text }, visibility, source: 'test',
+      });
+    try {
+      emit('assistant.stream', 'discarded ');
+      emit('assistant.reset', '');
+      emit('assistant.stream', 'internal ', 'model');
+      emit('assistant.stream', 'first ');
+      emit('assistant.stream', 'second');
+      expect((await project()).assistantOutput).toEqual([]);
+
+      const lease = engine.claimAttempt({ attemptId: admitted.attemptId, ownerId: 'test', ttlMs: 30_000 });
+      if (!lease.acquired || !lease.fenceToken || lease.generation === undefined) throw new Error('claim failed');
+      const identity = { attemptId: admitted.attemptId, generation: lease.generation, fenceToken: lease.fenceToken };
+      engine.transitionAttempt({ ...identity, expectedStateVersion: 1, to: 'running', eventIdempotencyKey: 'stream-attempt-start', producer: 'test' });
+      engine.transitionJob({ ...identity, jobId: admitted.jobId, expectedStateVersion: 0, to: 'running', eventIdempotencyKey: 'stream-job-start', producer: 'test' });
+      engine.transitionAttempt({ ...identity, expectedStateVersion: 2, to: 'succeeded', eventIdempotencyKey: 'stream-attempt-done', producer: 'test' });
+      engine.finalizeJob({ ...identity, jobId: admitted.jobId, expectedStateVersion: 1, status: 'completed',
+        outcome: 'completed', finishReason: 'stop', eventIdempotencyKey: 'stream-job-done', producer: 'test' });
+
+      expect((await project()).assistantOutput.map((entry: { text: string }) => entry.text)).toEqual(['first ', 'second']);
+      emit('assistant.message', 'authoritative');
+      expect((await project()).assistantOutput.map((entry: { text: string }) => entry.text)).toEqual(['authoritative']);
+    } finally {
+      await bridge.close();
+    }
+  });
+
   it('authorizes durable projections and hides Jobs bound to another workspace', async () => {
     const jobs = {
       getJob: (id: string) => id === 'job_other'

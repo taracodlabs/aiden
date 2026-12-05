@@ -34,7 +34,7 @@ describe('Workbench terminal Job retry adapter', () => {
   afterEach(() => db.close());
 
   function fixture() {
-    let selectedBinding = { provider: 'chatgpt-plus', model: 'gpt-5.5', source: 'default' as const };
+    let selectedBinding: { provider: string; model: string; source: 'default' | 'session'; reasoningEffort?: 'low' | 'high' } = { provider: 'chatgpt-plus', model: 'gpt-5.5', source: 'default' };
     const jobEngine = createJobEngine({ db });
     const runStore = createRunStore({ db });
     const triggerBus = createTriggerBus({ db });
@@ -50,8 +50,8 @@ describe('Workbench terminal Job retry adapter', () => {
     });
     return {
       ...value, jobEngine, runStore, triggerBus,
-      selectModel(provider: string, model: string) {
-        selectedBinding = { provider, model, source: 'session' };
+      selectModel(provider: string, model: string, reasoningEffort?: 'low' | 'high') {
+        selectedBinding = { provider, model, source: 'session', reasoningEffort };
       },
     };
   }
@@ -113,6 +113,22 @@ describe('Workbench terminal Job retry adapter', () => {
       .toBe(original.jobId);
     expect(listWorkbenchActiveJobs({ jobs: value.jobEngine, runs: value.runStore, triggers: value.triggerBus }))
       .toMatchObject([{ jobId: retried.jobId, status: 'queued', statusDetail: 'Queued for execution · Retried from previous run' }]);
+  });
+
+  it('keeps admitted reasoning when retrying and only uses newer reasoning on explicit selection', async () => {
+    const value = fixture();
+    const provider = 'chatgpt-plus';
+    const model = 'gpt-5.4-mini';
+    value.selectModel(provider, model, 'low');
+    const original = value.enqueue.enqueue({ message: 'Synthetic admitted-mode task', sessionId: 'mode-session' });
+    value.cancel.cancel(original.runId);
+    value.selectModel(provider, model, 'high');
+    const unchanged = await value.retry.retry(original.runId, 'old-mode');
+    const selected = await value.retry.retry(original.runId, 'new-mode', { provider, model });
+    expect(value.triggerBus.get(original.triggerEventId)?.payload.model_binding).toMatchObject({ provider, model, reasoningEffort: 'low' });
+    expect(value.triggerBus.get(unchanged.triggerEventId)?.payload.model_binding).toMatchObject({ provider, model, reasoningEffort: 'low' });
+    expect(value.triggerBus.get(selected.triggerEventId)?.payload.model_binding).toMatchObject({ provider, model, reasoningEffort: 'high' });
+    expect(value.jobEngine.getJob(selected.jobId)?.sessionId).toBe('mode-session');
   });
 
   it('binds an explicit selected provider and model only to the new Retry Job', async () => {

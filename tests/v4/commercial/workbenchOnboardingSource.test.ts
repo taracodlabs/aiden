@@ -7,9 +7,11 @@ describe('commercial Workbench onboarding source contract', () => {
   const page = readFileSync(path.resolve(__dirname, '../../../dashboard-next/app/page.tsx'), 'utf8');
   const product = readFileSync(path.resolve(__dirname, '../../../dashboard-next/lib/workbenchProduct.ts'), 'utf8');
   const bridge = readFileSync(path.resolve(__dirname, '../../../core/v4/workbench/bridgeServer.ts'), 'utf8');
+  const readiness = readFileSync(path.resolve(__dirname, '../../../dashboard-next/lib/useReadinessSnapshot.ts'), 'utf8');
 
   it('uses the existing Workbench readiness endpoint rather than a second readiness implementation', () => {
-    expect(component).toContain('aiden.loadSystemReadiness()');
+    expect(component).toContain('useReadinessSnapshot(sessionId)');
+    expect(readiness).toContain('await loadSystemReadiness(sessionId)');
     expect(component).not.toContain('/api/providers/add');
     expect(component).not.toContain('gsk_');
   });

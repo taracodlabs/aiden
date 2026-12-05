@@ -59,6 +59,8 @@ export interface BuildDaemonAgentBuilderInput {
   paths:                AidenPaths;
   /** Shared provider resolver — daemon hits the same rate-limit pool as REPL. */
   resolver:             RuntimeResolver;
+  /** The current Workbench provider configuration, including compatible endpoint settings. */
+  providerConfig?: Parameters<RuntimeResolver['resolve']>[0]['config'];
   /** Fallback adapter to use when daemon-resolved model resolution fails. */
   fallbackAdapter:      ProviderAdapter;
   toolRegistry:         ToolRegistry;
@@ -114,6 +116,7 @@ export function buildDaemonAgentBuilder(
 
   const builder: AgentBuilder = async (input) => {
     const turnStartMs = Date.now();
+    const chatOnly = input.executionMode === 'chat';
 
     // Resolve a provider adapter for the chosen (provider, model)
     // pair. The resolver's resolve() returns an adapter wrapper;
@@ -126,9 +129,16 @@ export function buildDaemonAgentBuilder(
       adapter = await deps.resolver.resolve({
         providerId: input.resolvedModel.provider,
         modelId:    input.resolvedModel.model,
+        managedAccountId: input.managedAccountId,
+        managedPaymentId: input.managedPaymentId,
+        reasoningEffort: input.resolvedModel.reasoningEffort ?? null,
+        ...(deps.providerConfig ? { config: deps.providerConfig } : {}),
         paths:      deps.paths,
       });
-    } catch {
+    } catch (error) {
+      if (input.resolvedModel.provider === 'aiden-managed') throw error;
+      if (chatOnly) throw new Error('The selected Chat model could not start. Check AI & Models and retry.');
+      if (input.requireBoundProvider) throw new Error('The selected Work model could not start. Check AI & Models and retry.');
       adapter = deps.fallbackAdapter;
     }
 
@@ -140,7 +150,9 @@ export function buildDaemonAgentBuilder(
       applyWorkbenchTrust(approvalEngine, currentJobExecutionContext(), deps.workbenchTrustLevel(), input.approvalMode);
     }
     const autonomyPolicy = approvalEngine.getAutonomyPolicy();
-    const toolExecutor = deps.toolContext
+    const toolExecutor: ToolExecutor = chatOnly
+      ? async (call) => ({ id: call.id, name: call.name, result: null, error: 'Choose Work to execute an action.' })
+      : deps.toolContext
       ? deps.toolRegistry.buildExecutor({
           ...deps.toolContext,
           approvalEngine,
@@ -154,7 +166,7 @@ export function buildDaemonAgentBuilder(
         })
       : deps.toolExecutor;
     const plannerGuardMode = deps.plannerGuardMode ?? 'rule_based';
-    const plannerGuard = new PlannerGuard(
+    const plannerGuard = chatOnly ? undefined : new PlannerGuard(
       deps.toolRegistry,
       plannerGuardMode,
       plannerGuardMode === 'llm_classified' ? adapter : undefined,
@@ -177,10 +189,10 @@ export function buildDaemonAgentBuilder(
       // v4.6 Phase 1 — 'daemon' context filter excludes REPL-only
       // tools (`spawn_sub_agent` per Q6). Tools without an explicit
       // `contexts` field stay visible to both REPL and daemon.
-      tools:                deps.toolRegistry.getSchemas(undefined, 'daemon'),
+      tools:                chatOnly ? [] : deps.toolRegistry.getSchemas(undefined, 'daemon'),
       toolExecutor,
-      maxTurns,
-      auxiliaryClient:      deps.auxiliaryClient,
+      maxTurns:             chatOnly ? 1 : maxTurns,
+      auxiliaryClient:      chatOnly ? undefined : deps.auxiliaryClient,
       // v4.5 Phase 7 — explicit sessionId option threads per-trigger
       // keying through to v4.4 docker session reuse + v4.3 browser
       // observer + v4.2 TurnState.
@@ -190,8 +202,8 @@ export function buildDaemonAgentBuilder(
       // emission is the only consumer.
       onToolCall:           input.hooks.onToolCall,
       onBudgetWarning:      input.hooks.onBudgetWarning,
-      promptBuilder:        deps.promptBuilder,
-      promptBuilderOptions: pbOpts,
+      promptBuilder:        chatOnly ? undefined : deps.promptBuilder,
+      promptBuilderOptions: chatOnly ? undefined : pbOpts,
       providerId:           input.resolvedModel.provider,
       modelId:              input.resolvedModel.model,
       resolveVerifiedFlag:  deps.resolveVerifiedFlag,
@@ -199,7 +211,7 @@ export function buildDaemonAgentBuilder(
       resolveMutates:       deps.resolveMutates,
       resolveUiOnly:        deps.resolveUiOnly,
       resolveToolInteraction: deps.resolveToolInteraction,
-      externalCodingRequirement: deps.externalCodingRequirement,
+      externalCodingRequirement: chatOnly ? undefined : deps.externalCodingRequirement,
       learningContextProvider: deps.learningContextProvider,
       learningScopes: deps.learningScopes,
       plannerGuard,

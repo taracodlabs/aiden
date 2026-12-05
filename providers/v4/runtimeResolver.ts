@@ -46,6 +46,7 @@ import { CredentialResolver } from './credentialResolver';
 import { ChatCompletionsAdapter } from './chatCompletionsAdapter';
 import { MessageApiAdapter } from './messageApiAdapter';
 import { ResponseStreamAdapter } from './responseStreamAdapter';
+import { secureFetch, readTextBounded } from '../../moat/secureFetch';
 import { LocalPromptToolsAdapter } from './localPromptToolsAdapter';
 import { getModelDefaults } from './modelDefaults';
 import {
@@ -85,6 +86,9 @@ export interface ConfigProvider {
 }
 
 export interface ResolveOptions {
+  managedAccountId?: string;
+  managedPaymentId?: string;
+  reasoningEffort?: import('./reasoningSelection').ReasoningEffort | null;
   providerId: string;
   modelId: string;
   /** Override for API key — used by tests + CLI args. */
@@ -113,6 +117,7 @@ export interface ResolveOptions {
 }
 
 export interface RuntimeResolverOptions {
+  managed?: Pick<import('../../core/v4/product/managedClient').ManagedClient, 'resolve' | 'describe'>;
   fetchImpl?: typeof fetch;
   /** Short cache used between picker discovery and adapter resolution. */
   localModelCacheTtlMs?: number;
@@ -234,6 +239,10 @@ export class RuntimeResolver {
    */
   async resolve(options: ResolveOptions): Promise<ProviderAdapter> {
     if (options.paths) configureProviderAttemptLedger(options.paths.sessionsDb);
+    if (options.providerId === 'aiden-managed') {
+      if (!this.resolverOptions.managed) throw new ProviderError('Managed TEST is unavailable.', 'aiden-managed');
+      return withMessagePreflight(await this.resolverOptions.managed.resolve(options));
+    }
     const { entry, model, baseUrl, credentials } = await this.describeInternal(options);
 
     // One-line heads-up when a session resolves a model with an announced EOL.
@@ -274,7 +283,14 @@ export class RuntimeResolver {
         if (!credentials.apiKey) {
           throw missingKeyError(entry);
         }
+        const { validateReasoningEffort } = await import('./reasoningSelection');
+        const savedEffort = options.config?.get('model.provider') === entry.id
+          && options.config?.get('model.modelId') === model.id
+          ? options.config.get('model.reasoningEffort') : undefined;
+        const reasoningEffort = validateReasoningEffort(entry.id, model.id,
+          options.reasoningEffort === undefined ? savedEffort : options.reasoningEffort);
         return withMessagePreflight(new ResponseStreamAdapter({
+          reasoningEffort,
           baseUrl,
           apiKey: credentials.apiKey,
           model: model.id,
@@ -303,6 +319,10 @@ export class RuntimeResolver {
    * Useful for `aiden doctor` diagnostics or dry-run previews.
    */
   async describe(options: ResolveOptions): Promise<RuntimeResolution> {
+    if (options.providerId === 'aiden-managed') {
+      if (!this.resolverOptions.managed) throw new ProviderError('Managed TEST is unavailable.', 'aiden-managed');
+      return this.resolverOptions.managed.describe(options);
+    }
     const { entry, baseUrl, credentials } = await this.describeInternal(options);
     return {
       provider: entry.id,
@@ -328,6 +348,30 @@ export class RuntimeResolver {
     return listModelsForProvider(providerId);
   }
 
+  /** Read the first-party account catalogue without spending inference credits. */
+  async listOfficialAccountModels(options: ResolveOptions): Promise<Set<string>> {
+    const provider = options.providerId;
+    if (provider !== 'openai' && provider !== 'anthropic') throw new Error('Account catalogue unavailable');
+    const exactBase = provider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.anthropic.com';
+    const resolved = await this.describe(options);
+    if (!resolved.apiKey || resolved.baseUrl.replace(/\/$/, '') !== exactBase) throw new Error('Configure the first-party API to check model availability');
+    const response = await secureFetch(provider === 'openai' ? exactBase + '/models' : exactBase + '/v1/models?limit=1000', {
+      headers: provider === 'openai' ? { Authorization: 'Bearer ' + resolved.apiKey }
+        : { 'x-api-key': resolved.apiKey, 'anthropic-version': '2023-06-01' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('The provider could not confirm the model catalogue');
+    }
+    const body = JSON.parse(await readTextBounded(response, 800_000));
+    if (!Array.isArray(body.data)) throw new Error('The provider returned an invalid model catalogue');
+    return new Set(body.data.flatMap((item: unknown) => {
+      const id = item && typeof item === 'object' && 'id' in item ? item.id : null;
+      return typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(id) ? [id] : [];
+    }));
+  }
+
   // ── Internals ────────────────────────────────────────────────────────────
 
   private async describeInternal(options: ResolveOptions): Promise<{
@@ -345,16 +389,16 @@ export class RuntimeResolver {
       );
     }
 
-    const requestedBaseUrl = (options.baseUrlOverride ?? entry.baseUrl).replace(/\/+$/, '');
+    const localCredentials = entry.id === 'ollama' ? await this.resolveCredentials(entry, options) : undefined;
     let model: ModelEntry | undefined;
     if (entry.id === 'ollama') {
       const inventory = await this.getLocalModelInventory({
-        baseUrl: requestedBaseUrl,
+        baseUrl: localCredentials!.endpoint,
         fetchImpl: options.fetchImpl,
       });
       if (inventory.source !== 'live') {
         throw new ProviderError(
-          `Ollama is offline or unavailable at ${requestedBaseUrl}. Start Ollama, then reopen \`/model\`.`,
+          `Ollama is offline or unavailable at ${localCredentials!.endpoint}. Start Ollama, then reopen \`/model\`.`,
           entry.id,
         );
       }
@@ -396,7 +440,7 @@ export class RuntimeResolver {
       );
     }
 
-    const credentials = await this.resolveCredentials(entry, options);
+    const credentials = localCredentials ?? await this.resolveCredentials(entry, options);
     const baseUrl = credentials.endpoint;
     return { entry, model, baseUrl, credentials };
   }

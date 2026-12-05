@@ -262,7 +262,9 @@ describe('premium Workbench source contracts', () => {
 
   it('uses backend provider and readiness authority instead of a frontend model catalog', () => {
     const models = page.slice(page.indexOf('function ReadinessSettings'), page.indexOf('function SettingsDrawer()'));
-    expect(models).toContain('aiden.loadSystemReadiness(sessionId)');
+    expect(models).toContain('useReadinessSnapshot(sessionId)');
+    const readiness = fs.readFileSync(path.resolve(__dirname, '../../../dashboard-next/lib/useReadinessSnapshot.ts'), 'utf8');
+    expect(readiness).toContain('await loadSystemReadiness(sessionId)');
     expect(models).toContain('aiden.loadProviderSetup(sessionId)');
     expect(models).toContain('aiden.connectProvider');
     expect(models).toContain('aiden.setSessionModel');

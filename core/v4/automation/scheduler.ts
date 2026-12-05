@@ -14,6 +14,8 @@ export interface AutomationScheduler {
   scanDue(now?: number): { scanned: number; emitted: number; duplicates: number; released: number };
 }
 
+type ExpiredOneShot = { automationId: string; scheduledFor: string; latenessMs: number };
+
 type DueBinding = {
   binding_id: string;
   automation_id: string;
@@ -29,6 +31,7 @@ export function createAutomationScheduler(options: {
   triggerBus: TriggerBus;
   maxPerScan?: number;
   misfireGraceMs?: number;
+  onExpiredOneShot?: (event: ExpiredOneShot) => void;
 }): AutomationScheduler {
   const { db, triggerBus } = options;
   const maxPerScan = options.maxPerScan ?? 100;
@@ -38,7 +41,8 @@ export function createAutomationScheduler(options: {
   }
   return {
     scanDue(now = Date.now()) {
-      return db.transaction(() => {
+      const expiredOneShots: ExpiredOneShot[] = [];
+      const result = db.transaction(() => {
         db.prepare(
           `UPDATE automation_occurrences
               SET state = CASE
@@ -105,6 +109,12 @@ export function createAutomationScheduler(options: {
             firstDue: binding.next_fire_at, now, expression: binding.schedule_expression,
             timezone: binding.timezone, policy: spec.policies.misfire, graceMs: misfireGraceMs,
           });
+          if (dueInstants.length === 0 && binding.schedule_expression.startsWith('oneshot:')) {
+            expiredOneShots.push({
+              automationId: binding.automation_id, scheduledFor: binding.next_fire_at,
+              latenessMs: now - Date.parse(binding.next_fire_at),
+            });
+          }
           for (const scheduledFor of dueInstants) {
             const sourceIdentity = `schedule:${scheduledFor}`;
             const occurrenceKey = computeOccurrenceKey({
@@ -138,6 +148,8 @@ export function createAutomationScheduler(options: {
         }
         return { scanned: due.length, emitted, duplicates, released };
       }).immediate();
+      for (const event of expiredOneShots) options.onExpiredOneShot?.(event);
+      return result;
     },
   };
 }

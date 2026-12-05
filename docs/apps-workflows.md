@@ -2,13 +2,13 @@
 
 Apps are optional. Chat does not require a Composio key.
 
-In Workbench, open **Apps → Set up GitHub**. The setup link opens the official Composio dashboard. Select your project and open **Settings → API Keys**. Enter the project key into Aiden's protected field. Aiden validates it before replacing any existing configuration; failed validation preserves the working configuration. The field is cleared after each attempt.
+In Workbench, open **Connections → Discover** and search for GitHub or Gmail. Use **Connection setup** to configure your own Composio project. In the Composio dashboard, open **Settings → API Keys** and enter the project key into Aiden's protected field. Aiden validates it before replacing any existing configuration and clears the field after each attempt.
 
-A service key configures the connector, not an app account. Complete the separate app authorization, confirm the account, and review its displayed permissions. Use **Disconnect** to revoke Aiden's local account access or **Reconnect** to repair expired access. The normal Aiden integration authorities own account selection and credential storage.
+Choose **Connect** or **Add another account**, then **Review permissions** to open the official consent page. Composio processes the authorization and app data when you use the connection. Return to Aiden to see the verified result. In **Connected accounts**, review each account's health and any scopes the provider reports. Use **Disconnect** to remove Aiden's access and **Reconnect** when authorization expires. Review the provider's own connected-app settings to confirm any upstream grant has been removed.
 
 ## Create a workflow
 
-1. Select one healthy connected account in **Apps → Workflow Ops**.
+1. Select one healthy connected account in **Connections → App workflows**.
 2. Select an available action and enter its fields. Do not enter credentials in action inputs.
 3. Choose a name and manual-only or daily/weekday scheduling.
 4. Preview the exact account, action, pinned versions and input.

@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [ main, v4-rewrite ]
   push:
@@ -147,3 +148,63 @@ jobs:
       - name: Confirm CI matrix passed
         shell: bash
         run: test "${{ needs.test.result }}" = "success"
+
+  distribution-qualification:
+    name: Distribution qualification · ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win
+          - os: ubuntu-24.04
+            target: --linux
+          - os: macos-15
+            target: --mac
+          - os: macos-15-intel
+            target: --mac
+    env:
+      AIDEN_NO_NETWORK: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.2
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run tests/v4/workbench/bridgeServer.test.ts tests/v4/automation/automationSchedule.test.ts tests/v4/moat/ssrfProtection.test.ts --maxWorkers=1
+      - name: Pack and install the public npm candidate
+        shell: bash
+        run: |
+          mkdir -p qualification
+          npm pack --pack-destination qualification
+          archive=$(find qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          npm install --prefix qualification/installed --no-audit --no-fund "$archive"
+          node scripts/acceptance/installed-workbench.cjs qualification/installed/node_modules/aiden-runtime
+      - name: Build unsigned desktop distribution
+        shell: bash
+        run: |
+          archive=$(find qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          npm run dist -- "$archive" "${{ matrix.target }}"
+      - name: Run Workbench with the packaged Node and SQLite
+        run: node scripts/acceptance/packaged-runtime.cjs
+      - name: Exercise one-click installation and uninstall on the disposable Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/acceptance/windows-installer.ps1
+      - name: Package digests
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),p=require('path'),c=require('crypto');for(const root of ['qualification','release'])for(const file of fs.readdirSync(root,{recursive:true}))if(/\.(tgz|exe|dmg|AppImage|deb)$/.test(file)&&!/(node_modules|unpacked)/.test(file)){const f=p.join(root,file);console.log(c.createHash('sha256').update(fs.readFileSync(f)).digest('hex'),f);}"
+      - name: Audit public runtime and desktop production dependencies
+        run: npm audit --omit=dev --audit-level=high

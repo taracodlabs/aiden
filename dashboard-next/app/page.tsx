@@ -6,6 +6,8 @@ import {
   type ReactNode, type RefObject, type ChangeEvent, type FormEvent,
 } from 'react'
 import { OnboardingModal } from '../components/OnboardingModal'
+import { presentReadinessItem } from '../lib/readinessPresentation'
+import { useReadinessSnapshot } from '../lib/useReadinessSnapshot'
 import { ModelConnectionChoices } from '../components/ModelConnectionChoices'
 import { McpSetupForm } from '../components/McpSetupForm'
 import { searchProductFeatures } from '../../core/v4/product/featureCatalog'
@@ -27,8 +29,11 @@ import { ProductIcon, type ProductIconName } from '../components/ProductIcon'
 import { BrainExplorer } from '../components/BrainExplorer'
 import { WorkflowOutline } from '../components/WorkflowOutline'
 import { WorkflowCanvas } from '../components/WorkflowCanvas'
+import { selectReasoningProfile } from '../lib/reasoningProfiles'
 import { catalogApps, knowledgeScopeLabel } from '../lib/productExperience'
 import * as aiden from '../lib/aidenClient'
+import { routeConversationRequest } from '../lib/conversationRouting'
+import { useTaskContinuation } from '../lib/useTaskContinuation'
 import { PUBLIC_SPONSORS, SPONSOR_URL } from '../lib/publicSponsors'
 import {
   artifactPresentationForMime,
@@ -100,7 +105,7 @@ import { completedRunMessages, resolveWorkbenchOnboarding } from '../lib/complet
 // ── Types ─────────────────────────────────────────────────────
 
 type UIMode   = 'focus' | 'execution' | 'power' | 'watch'
-type ExecMode = 'auto'  | 'plan'      | 'chat'  | 'react'
+type ExecMode = import('../lib/conversationRouting').ConversationMode
 type MainView = import('../lib/workbenchNavigation').WorkbenchView
 
 interface AutomationPattern {
@@ -637,6 +642,7 @@ interface DevOSCtxType {
   setUIMode:      (m: UIMode | ((prev: UIMode) => UIMode)) => void
   execMode:       ExecMode
   setExecMode:    (m: ExecMode) => void
+  draftReady:     boolean
   historyOpen:    boolean
   setHistoryOpen: (v: boolean | ((prev: boolean) => boolean)) => void
   liveViewOpen:   boolean
@@ -1248,15 +1254,19 @@ function ToolExecutionCard({ phases }: { phases: Phase[] }) {
 // ── ChatMessage ───────────────────────────────────────────────
 
 function ChatMessage({ message }: { message: Message }) {
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const isUser     = message.role === 'user'
   const isBriefing = !!message.isBriefing
   const presentedContent = isUser ? message.content : presentAssistantContent(message.content)
 
-  const copyMessage = () => {
-    navigator.clipboard.writeText(presentedContent).catch(() => {})
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(presentedContent)
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
+    }
+    setTimeout(() => setCopyState('idle'), 2000)
   }
 
   return (
@@ -1346,15 +1356,15 @@ function ChatMessage({ message }: { message: Message }) {
 
         {/* Copy button */}
         {presentedContent && !message.isStreaming && (
-          <button onClick={copyMessage} className="copy-btn" style={{
+          <button type="button" aria-label="Copy message" onClick={copyMessage} className="copy-btn" style={{
             position: 'absolute', top: 8, right: 8,
             background: 'var(--bg3)', border: '1px solid var(--border2)',
             borderRadius: 4, padding: '2px 8px',
             fontFamily: 'var(--mono)', fontSize: 10,
-            color: copied ? 'var(--green)' : 'var(--muted)',
+            color: copyState === 'copied' ? 'var(--green)' : 'var(--muted)',
             cursor: 'pointer',
           }}>
-            {copied ? '✓ copied' : '⎘ copy'}
+            <span aria-live="polite">{copyState === 'copied' ? '✓ copied' : copyState === 'failed' ? 'Copy unavailable' : '⎘ copy'}</span>
           </button>
         )}
       </div>
@@ -2176,7 +2186,7 @@ function ModelControl() {
 function NavBar() {
   const {
     isExecuting,
-    setSettingsOpen, setSettingsTab, historyOpen, setHistoryOpen, startNewChat, clearCurrentView,
+    setSettingsOpen, historyOpen, setHistoryOpen,
     runtimeConnection, executionAvailable, executionQueue, activeJobs, presence, openWorkbenchDestination,
   } = useDevOS()
   const runningCount = foregroundExecutionCount(activeJobs)
@@ -2206,8 +2216,6 @@ function NavBar() {
         <span style={{ fontSize: 14, color: 'var(--text)', fontWeight: 650, fontFamily: 'var(--sans)' }}>
           Aiden
         </span>
-        <span style={{ color: 'var(--muted)', fontSize: 13 }}>·</span>
-        <span className="workbench-brand-suffix" style={{ fontSize: 12, color: 'var(--muted2)' }}>Workbench</span>
       </div>
 
       {attentionCount > 0 ? (
@@ -2241,8 +2249,6 @@ function NavBar() {
       {/* Controls */}
       <div className="workbench-topbar-actions" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <ModelControl />
-        <button type="button" className="nav-btn topbar-new-chat" onClick={startNewChat} title="New Chat (Ctrl+K)" style={{ background: 'transparent', border: '1px solid var(--border)', borderRadius: 7, color: 'var(--muted3)', padding: '6px 9px', cursor: 'pointer' }}>New Chat</button>
-        <button type="button" className="nav-btn topbar-clear-view" onClick={clearCurrentView} title="Reset only the current browser view" style={{ background: 'transparent', border: '1px solid var(--border)', borderRadius: 7, color: 'var(--muted3)', padding: '6px 9px', cursor: 'pointer' }}>Reset view</button>
         <ExportButton />
         <div style={{ width: 1, height: 20, background: 'var(--border2)', margin: '0 4px' }} />
         <NavBtn onClick={() => setSettingsOpen(true)} title="Settings"><ProductIcon name="settings" size={17} /></NavBtn>
@@ -2260,6 +2266,36 @@ function HistorySidebar() {
   } = useDevOS()
 
   const grouped = useMemo(() => groupDurableHistory(conversations), [conversations])
+  const [account, setAccount] = useState<Awaited<ReturnType<typeof aiden.accountAction>> | null>(null)
+  const [testPlan, setTestPlan] = useState<string | null>(null)
+  useEffect(() => {
+    let current = true
+    const refresh = () => {
+      void aiden.accountAction('status')
+        .then(value => {
+          if (!current) return
+          setAccount(value)
+          if (value.state === 'linked' && value.portal?.startsWith('https://127.0.0.1:')) {
+            void aiden.loadManagedTestOverview().then(overview => {
+              if (current) setTestPlan(aiden.managedPlanLabel(overview))
+            }).catch(() => { if (current) setTestPlan(null) })
+          } else setTestPlan(null)
+        })
+        .catch(() => { if (current) setAccount(null) })
+    }
+    const accountChanged = (event: Event) => setAccount((event as CustomEvent<Awaited<ReturnType<typeof aiden.accountAction>>>).detail)
+    const planChanged = (event: Event) => setTestPlan((event as CustomEvent<string>).detail)
+    refresh()
+    window.addEventListener('focus', refresh)
+    window.addEventListener('aiden-account-changed', accountChanged)
+    window.addEventListener('aiden-plan-changed', planChanged)
+    return () => {
+      current = false
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('aiden-account-changed', accountChanged)
+      window.removeEventListener('aiden-plan-changed', planChanged)
+    }
+  }, [])
 
   const openSettings = (tab: import('../lib/workbenchNavigation').WorkbenchSettingsSection) => {
     openWorkbenchDestination({ settings: tab })
@@ -2278,6 +2314,7 @@ function HistorySidebar() {
       <button type="button" className={mainView === 'chat' ? 'rail-action is-active' : 'rail-action'} title="Home" aria-label="Home" onClick={() => openView('chat')}><ProductIcon name="home" /></button>
       <button type="button" className={mainView === 'activity' ? 'rail-action is-active' : 'rail-action'} title={`Active Work (${activeJobs.length})`} aria-label="Active Work" onClick={() => openView('activity')}><ProductIcon name="work" /></button>
       <button type="button" className={mainView === 'connections' || mainView === 'apps' ? 'rail-action is-active' : 'rail-action'} title="Connections" aria-label="Connections" onClick={() => openView('connections')}><ProductIcon name="apps" /></button>
+      <button type="button" className={mainView === 'content-studio' ? 'rail-action is-active' : 'rail-action'} title="Content Studio" aria-label="Content Studio" onClick={() => openView('content-studio')}><ProductIcon name="file" /></button>
       <button type="button" className={mainView === 'skills' ? 'rail-action is-active' : 'rail-action'} title="Skills & Tools" aria-label="Skills & Tools" onClick={() => openView('skills')}><ProductIcon name="sparkles" /></button>
       <button type="button" className={mainView === 'brain' ? 'rail-action is-active' : 'rail-action'} title="Brain" aria-label="Brain" onClick={() => openView('brain')}><ProductIcon name="brain" /></button>
       <button type="button" className={mainView === 'automations' ? 'rail-action is-active' : 'rail-action'} title="Automations" aria-label="Automations" onClick={() => openView('automations')}><ProductIcon name="automation" /></button>
@@ -2307,6 +2344,7 @@ function HistorySidebar() {
         <button type="button" className={mainView === 'chat' ? 'is-active' : ''} onClick={() => openView('chat')}><span><ProductIcon name="home" size={16} /></span>Home</button>
         <button type="button" className={mainView === 'activity' ? 'is-active' : ''} onClick={() => openView('activity')}><span><ProductIcon name="work" size={16} /></span>Active Work{activeJobs.length > 0 && <small>{activeJobs.length}</small>}</button>
         <button type="button" className={mainView === 'connections' || mainView === 'apps' ? 'is-active' : ''} onClick={() => openView('connections')}><span><ProductIcon name="apps" size={16} /></span>Connections</button>
+        <button type="button" className={mainView === 'content-studio' ? 'is-active' : ''} onClick={() => openView('content-studio')}><span><ProductIcon name="file" size={16} /></span>Content Studio</button>
         <button type="button" className={mainView === 'skills' ? 'is-active' : ''} onClick={() => openView('skills')}><span><ProductIcon name="sparkles" size={16} /></span>Skills &amp; Tools</button>
         <button type="button" className={mainView === 'brain' ? 'is-active' : ''} onClick={() => openView('brain')}><span><ProductIcon name="brain" size={16} /></span>Brain</button>
         <button type="button" className={mainView === 'automations' ? 'is-active' : ''} onClick={() => openView('automations')}><span><ProductIcon name="automation" size={16} /></span>Automations</button>
@@ -2384,6 +2422,11 @@ function HistorySidebar() {
       </div>
 
       <div className="sidebar-secondary-nav">
+        <button type="button" onClick={() => openSettings('pro')}>
+          <span><ProductIcon name="settings" size={16} /></span>
+          <span className="sidebar-account-label">{account?.state === 'linked' && testPlan ? (testPlan === 'Free' ? 'Free · Upgrade to Pro' : testPlan) : account?.state === 'linked' ? 'Account linked' : 'Upgrade to Pro'}</span>
+          {account?.portal?.startsWith('https://127.0.0.1:') && <small>TEST</small>}
+        </button>
         <button type="button" onClick={() => openSettings('runtime')}><span><ProductIcon name="settings" size={16} /></span>Settings</button>
       </div>
     </aside>
@@ -2402,7 +2445,7 @@ function EmptyState() {
       .catch(() => { /* starters stay honest and route unavailable features to setup */ })
     return () => { current = false }
   }, [])
-  const suggestions = projectStarterActions(readinessItems)
+  const suggestions = projectStarterActions(readinessItems).filter(suggestion => suggestion.id !== 'research')
   const starterIcons: Record<string, ProductIconName> = {
     codebase: 'code', research: 'search', browser: 'browser', apps: 'apps',
   }
@@ -2411,11 +2454,11 @@ function EmptyState() {
       <div className="workbench-home-mark" aria-hidden="true"><AidenMark size={64} /></div>
       <div className="workbench-home-copy">
         <h1>What should Aiden take care of?</h1>
-        <p>Describe the outcome you want. Aiden will show the work, ask before sensitive actions, and preserve the evidence.</p>
+          <p>Describe the outcome you want to achieve.</p>
       </div>
       <div className="starter-workflows">
         {suggestions.map((suggestion) => (
-          <button key={suggestion.id} onClick={() => {
+          <button key={suggestion.id} title={suggestion.detail} onClick={() => {
             if (suggestion.available) setInput(suggestion.prompt)
             else if (suggestion.setup) openWorkbenchDestination(suggestion.setup)
           }}>
@@ -2843,7 +2886,53 @@ function AppWorkflowForm({ accounts }: { accounts: aiden.WorkbenchConnectedAccou
   </article>
 }
 
+function ContentStudioComingSoon() {
+  return <section className="workspace-surface product-workspace" aria-labelledby="content-studio-title">
+    <header className="workspace-surface-header"><div>
+      <p className="product-footnote">Coming Soon</p>
+      <h2 id="content-studio-title">Content Studio</h2>
+      <p>Plan, create and publish from one workspace. In development for Pro and Pro Plus.</p>
+    </div></header>
+    <ul className="studio-feature-list">
+      {['Image creation', 'Video creation', 'Voice and audio', 'Scripts and written content', 'Content planning', 'Publishing workflows'].map(feature => <li key={feature}>{feature}</li>)}
+    </ul>
+  </section>
+}
+
+function AgentConnections() {
+  const { openWorkbenchDestination } = useDevOS()
+  const [health, setHealth] = useState<aiden.ExternalCodingHealth | null>(null)
+  const [error, setError] = useState(false)
+  const [busy, setBusy] = useState(false)
+  return <div className="apps-card-grid artifact-gallery" aria-label="External agents">
+    <article className="surface-card catalog-app">
+      <h3>OpenAI Codex</h3>
+      <p>Approved coding Jobs use the existing Codex CLI connection. Your Codex account covers its usage.</p>
+      {health && <dl>
+        <dt>Installation</dt><dd>{health.executable ? `Detected · ${health.version}` : 'Unavailable in this runtime'}</dd>
+        <dt>Authentication</dt><dd>{health.authentication.replaceAll('_', ' ')}</dd>
+        <dt>Execution</dt><dd>{health.reason}</dd>
+      </dl>}
+      {error && <p role="alert">Codex status could not be checked.</p>}
+      <div className="onboarding-actions">
+        <button type="button" className="nav-btn" disabled={busy} onClick={() => {
+          setBusy(true); setError(false)
+          void aiden.loadExternalCodingHealth().then(setHealth).catch(() => { setHealth(null); setError(true) }).finally(() => setBusy(false))
+        }}>{busy ? 'Checking…' : 'Check Codex status'}</button>
+        <button type="button" className="nav-btn" onClick={() => openWorkbenchDestination({ settings: 'coding' })}>Open coding settings</button>
+      </div>
+    </article>
+    {[
+      ['Claude Code', 'Existing delegation skill. The managed connection and independent execution checks are pending.'],
+      ['Cursor Agent', 'MCP client connectivity is available through MCP Servers. Outbound Cursor Agent execution is unavailable.'],
+      ['OpenCode', 'Existing delegation skill. The managed connection and independent execution checks are pending.'],
+      ['Hermes Agent', 'Outbound execution is unavailable in this candidate.'],
+    ].map(([name, detail]) => <article className="surface-card catalog-app" key={name}><h3>{name}</h3><p>{detail}</p></article>)}
+  </div>
+}
+
 function AppsView() {
+  const { openWorkbenchDestination } = useDevOS()
   const [snapshot, setSnapshot] = useState<aiden.WorkbenchAppsSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -2851,7 +2940,7 @@ function AppsView() {
   const [setupTarget, setSetupTarget] = useState<string | null>(null)
   const [catalogQuery, setCatalogQuery] = useState('')
   const [catalogCategory, setCatalogCategory] = useState('All')
-  const [appsTab, setAppsTab] = useState<'discover' | 'connected' | 'workflows'>('discover')
+  const [appsTab, setAppsTab] = useState<'discover' | 'connected' | 'workflows' | 'agents' | 'mcp' | 'other'>('discover')
   const setupPanel = useRef<HTMLDivElement>(null)
   useEffect(() => { if (setupTarget) setupPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [setupTarget])
 
@@ -2923,7 +3012,7 @@ function AppsView() {
     unavailable: 'Unavailable',
   }[health] ?? health.replace(/_/g, ' '))
   const recommendedApps = useMemo(
-    () => snapshot ? catalogApps(snapshot.toolkits, snapshot.accounts) : [],
+    () => snapshot ? catalogApps(snapshot.toolkits.filter(toolkit => ['github', 'gmail'].includes(toolkit.toolkitId)), snapshot.accounts) : [],
     [snapshot],
   )
   const catalogCategories = ['All', ...Array.from(new Set(recommendedApps.map(card => card.category)))]
@@ -2934,9 +3023,8 @@ function AppsView() {
     <section className="workspace-surface product-workspace" aria-labelledby="apps-title">
       <header className="workspace-surface-header">
         <div>
-          <span className="eyebrow">Your tools, together</span>
-          <h2 id="apps-title">Apps</h2>
-          <p>Bring your work into Aiden. Connect an account, choose an action, and keep control.</p>
+          <h2 id="apps-title">Connections</h2>
+          <p>Find an app, connect an account, and review the access you’ve granted.</p>
         </div>
         <button type="button" className="nav-btn" onClick={() => { void reload() }} disabled={busy !== null}>Refresh</button>
       </header>
@@ -2949,11 +3037,17 @@ function AppsView() {
 
       {snapshot && (
         <>
-          <nav className="product-tabs" aria-label="Apps sections">
-            <button type="button" aria-pressed={appsTab === 'discover'} onClick={() => setAppsTab('discover')}>Discover</button>
+          <nav className="product-tabs" aria-label="Connection sections">
+            <button type="button" aria-pressed={appsTab === 'discover'} onClick={() => setAppsTab('discover')}>Apps</button>
             <button type="button" aria-pressed={appsTab === 'connected'} onClick={() => setAppsTab('connected')}>Connected accounts <span>{snapshot.accounts.filter(account => account.status !== 'revoked').length}</span></button>
             <button type="button" aria-pressed={appsTab === 'workflows'} onClick={() => setAppsTab('workflows')}>App workflows</button>
+            <button type="button" aria-pressed={appsTab === 'agents'} onClick={() => setAppsTab('agents')}>Agents</button>
+            <button type="button" aria-pressed={appsTab === 'mcp'} onClick={() => setAppsTab('mcp')}>MCP Servers</button>
+            <button type="button" aria-pressed={appsTab === 'other'} onClick={() => setAppsTab('other')}>Other connections</button>
           </nav>
+          {appsTab === 'other' && <ConnectionsWorkspace onNavigate={openWorkbenchDestination} excludeApps />}
+          {appsTab === 'agents' && <AgentConnections />}
+          {appsTab === 'mcp' && <MCPView />}
           {appsTab === 'connected' && <>
           <div className="artifact-gallery apps-card-grid" aria-label="Connected accounts">
             {snapshot.accounts.length === 0 ? (
@@ -2972,7 +3066,7 @@ function AppsView() {
                 <p>Last checked: {account.lastCheckedAt ? new Date(account.lastCheckedAt).toLocaleString() : 'Not checked'}</p>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {account.status !== 'revoked' && <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => { void accountAction(account, 'refresh') }}>Check health</button>}
-                  {(account.status === 'revoked' || account.health === 'expired' || account.health === 'degraded') && <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => { void accountAction(account, 'reconnect') }}>Reconnect</button>}
+                  {(account.status === 'revoked' || ['expired', 'degraded', 'insufficient_scope'].includes(account.health)) && <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => { void accountAction(account, 'reconnect') }}>Reconnect</button>}
                   {account.status !== 'revoked' && <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => setDisconnecting(account)}>Disconnect</button>}
                 </div>
               </article>
@@ -2986,14 +3080,14 @@ function AppsView() {
           <div className="product-toolbar"><label className="product-search"><ProductIcon name="search" size={18} /><input type="search" aria-label="Search apps" value={catalogQuery} onChange={event => setCatalogQuery(event.target.value)} placeholder="Search apps and what you can do…" /></label><button type="button" className="nav-btn" onClick={() => setSetupTarget('More apps')}>Connection setup</button></div>
           <div className="product-filter-chips" aria-label="App categories">{catalogCategories.map(category => <button type="button" key={category} aria-pressed={catalogCategory === category} onClick={() => setCatalogCategory(category)}>{category}</button>)}</div>
           <header className="product-section-heading">
-            <div><h3>Connect an app</h3><p className="product-footnote">{snapshot.toolkits.length ? 'Actions come from your configured provider. Review each account’s permissions before connecting.' : 'Start with GitHub or Gmail. An optional Composio project key is needed once; then authorize each account.'}</p></div>
+            <div><h3>Connect an app</h3><p className="product-footnote">GitHub and Gmail use your Composio project. Composio processes authorization and app data when you use these connections.</p></div>
           </header>
           <div className="artifact-gallery apps-card-grid" aria-label="Available apps">
             {filteredApps.map((card) => {
               const toolkit = card.toolkit
               return (
                 <article className="surface-card catalog-app" data-app={card.label.toLowerCase()} key={card.id}>
-                  <div className="catalog-app-top"><span className="catalog-app-mark" aria-hidden="true">{['GitHub', 'Gmail'].includes(card.label) ? <AppBrandIcon app={card.label} size={25} /> : card.mark}</span><span className={`product-status ${card.status}`}>{card.status === 'setup' ? 'Setup needed' : card.status === 'attention' ? 'Needs attention' : card.status === 'connected' ? 'Connected' : 'Available'}</span></div>
+                  <div className="catalog-app-top"><span className="catalog-app-mark" aria-hidden="true"><AppBrandIcon app={card.label} size={25} /></span><span className={`product-status ${card.status}`}>{card.status === 'setup' ? 'Setup needed' : card.status === 'attention' ? 'Needs attention' : card.status === 'connected' ? 'Connected' : 'Ready to authorize'}</span></div>
                   <h3 style={{ margin: '6px 0' }}>{card.label}</h3>
                   <span className="catalog-category">{card.category}</span>
                   <p style={{ color: 'var(--muted3)', minHeight: 36 }}>{card.description}</p>
@@ -3017,6 +3111,7 @@ function AppsView() {
             })}
           </div>
           {filteredApps.length === 0 && <div className="product-empty"><ProductIcon name="search" size={28} /><h3>No matching apps</h3><p>Try another search or category. Only provider-discovered apps are listed as available.</p><button className="nav-btn" type="button" onClick={() => { setCatalogQuery(''); setCatalogCategory('All') }}>Clear filters</button></div>}
+          <details className="apps-provider-diagnostics"><summary>Apps awaiting qualification</summary><p>Google Drive, Google Calendar, Google Sheets, Slack, Notion, Microsoft Outlook, Linear and HubSpot.</p></details>
           </>}
           <div ref={setupPanel}>
           {setupTarget && (
@@ -3029,9 +3124,6 @@ function AppsView() {
               <p>{snapshot.providers.length === 0
                 ? 'Add an integrations service key once. After that, connect each supported app from its card.'
                 : `Integrations service: ${snapshot.providers.some((provider) => provider.health === 'healthy') ? 'Configured — connect an app below' : 'Needs attention'}`}</p>
-              {snapshot.toolkits.filter((toolkit) => !['github', 'gmail'].includes(toolkit.toolkitId.toLowerCase())).length > 0 && setupTarget === 'More apps' && (
-                <p>{snapshot.toolkits.filter((toolkit) => !['github', 'gmail'].includes(toolkit.toolkitId.toLowerCase())).map((toolkit) => toolkit.label).join(' · ')}</p>
-              )}
               {snapshot.configuration.workbench ? (
                 <form onSubmit={(event) => { void configureProvider(event) }} style={{ display: 'grid', gap: 8, marginTop: 12 }}>
                   <input type="hidden" name="providerId" value={snapshot.providers[0]?.id ?? 'composio'} />
@@ -3512,7 +3604,7 @@ function LiveActivitySurface() {
   const currentLabel = approvals.length > 0 && !running
     ? 'Approval required'
     : runProjection?.receipt.terminal
-      ? 'Completed'
+      ? presentRuntimeStatus(runProjection.receipt.status).label
       : currentActivity
         ? `${currentActivity.label}${currentActivity.detail ? ` · ${currentActivity.detail}` : ''}`
         : (thinking?.message || 'Aiden is working')
@@ -3788,7 +3880,7 @@ function LiveActivitySurface() {
 
 function ChatPanel({ visible = true }: { visible?: boolean }) {
   const {
-    messages, input, setInput, isStreaming, execMode, setExecMode,
+    messages, input, setInput, isStreaming, execMode, setExecMode, draftReady,
     thinking, budget,
     sendMessage, stopExecution, handleQuickUpload, addAttachmentFiles,
     attachments, removeAttachment, selectedContext,
@@ -3799,7 +3891,8 @@ function ChatPanel({ visible = true }: { visible?: boolean }) {
   } = useDevOS()
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    messagesEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' })
   }, [messages, messagesEndRef])
 
   useEffect(() => {
@@ -3879,7 +3972,7 @@ function ChatPanel({ visible = true }: { visible?: boolean }) {
       )}
 
       {/* Input area */}
-      {visible && <AppConnectionRequests showConnect />}
+      {visible && <AppConnectionRequests />}
       <div className="workbench-composer" style={{
         borderTop: '1px solid var(--border)',
         padding: '12px 24px',
@@ -3899,6 +3992,12 @@ function ChatPanel({ visible = true }: { visible?: boolean }) {
           </div>
         )}
         <div className="composer-row">
+          <label className="composer-request-mode">
+            <span className="sr-only">Request mode</span>
+            <select value={execMode} onChange={event => setExecMode(event.target.value as ExecMode)} disabled={isStreaming || !draftReady}>
+              <option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option>
+            </select>
+          </label>
           {/* Plus menu trigger */}
           <div style={{ position: 'relative', flexShrink: 0 }}>
             <PlusMenu />
@@ -3929,13 +4028,14 @@ function ChatPanel({ visible = true }: { visible?: boolean }) {
           {/* Textarea */}
           <textarea
             className="composer-input"
+            aria-label="Message"
             ref={inputRef}
             value={input}
             onChange={handleInputChange}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage() } }}
             placeholder={hasSelectedWork ? 'Add an instruction…' : 'What should Aiden take care of?'}
             rows={1}
-            disabled={isStreaming && hasSelectedWork}
+            disabled={!draftReady || (isStreaming && hasSelectedWork)}
             style={{
               flex: 1, resize: 'none',
               background: 'transparent', border: 'none',
@@ -3989,10 +4089,11 @@ function ChatPanel({ visible = true }: { visible?: boolean }) {
           )}
 
           {/* Stop / Send */}
-          {thinking ? (
+          {(thinking || (isStreaming && hasSelectedWork)) ? (
             <button
               type="button"
               className="composer-stop"
+              aria-label="Stop response"
               onClick={stopExecution}
               title="Stop"
               style={{
@@ -4010,8 +4111,9 @@ function ChatPanel({ visible = true }: { visible?: boolean }) {
             <button
               type="button"
               className="composer-send"
+              aria-label="Send message"
               onClick={() => sendMessage()}
-              disabled={(!input.trim() && attachments.length === 0) || (isStreaming && hasSelectedWork) || !executionAvailable || workbenchReadOnly}
+              disabled={!draftReady || (!input.trim() && attachments.length === 0) || (isStreaming && hasSelectedWork) || !executionAvailable || workbenchReadOnly}
               style={{
                 width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
                 background: (input.trim() || attachments.length > 0) && !(isStreaming && hasSelectedWork) && executionAvailable && !workbenchReadOnly ? 'var(--orange)' : 'var(--bg3)',
@@ -4262,10 +4364,13 @@ function StatusBar() {
   const { activeProvider, activeJobs, executionAvailable, runtimeConnection, updateBanner, setSettingsOpen, setSettingsTab } = useDevOS()
   const activeExecutionCount = foregroundExecutionCount(activeJobs)
   const providerKey = (activeProvider ?? '').toLowerCase()
-  const localProvider = providerKey.includes('ollama') || providerKey.includes('local')
+  const localProvider = providerKey === 'ollama'
   const providerReady = runtimeConnection === 'connected' && executionAvailable && Boolean(activeProvider)
   const privacyStatus = providerReady
-    ? localProvider ? 'Local workspace · Local model connected' : 'Local workspace · Cloud model connected'
+    ? localProvider ? 'Local workspace · Ollama configured'
+      : providerKey === 'custom_openai' ? 'Local workspace · Custom endpoint configured'
+      : providerKey === 'aiden-managed' ? 'Local workspace · Managed TEST selected'
+      : 'Local workspace · Model configured'
     : runtimeConnection === 'reconnecting'
       ? 'Local workspace · Reconnecting'
       : 'Local workspace · Model setup required'
@@ -6457,45 +6562,53 @@ function ReadinessSettings({ sessionId, onOpenModels, onOpenApps }: {
   onOpenModels: () => void
   onOpenApps: () => void
 }) {
-  const [snapshot, setSnapshot] = useState<aiden.SystemReadinessProjection | null>(null)
+  const { snapshot, error: readinessError, checking, refresh } = useReadinessSnapshot(sessionId)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const refresh = useCallback(async () => {
-    setError(null)
-    try { setSnapshot(await aiden.loadSystemReadiness(sessionId)) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Readiness is unavailable') }
-  }, [sessionId])
-  useEffect(() => { void refresh() }, [refresh])
   const grantBrowser = async () => {
     setBusy(true); setError(null)
-    try { await aiden.grantBrowserPermission(); await refresh() }
+    try {
+      const setup = await aiden.loadBrowserSetup()
+      if (!window.confirm(`Enable Aiden's local browser tools?\n\nPermissions: ${setup.permissions.join(', ')}.\n\nAiden uses an isolated workspace profile by default. This does not sign into websites or approve sensitive actions.`)) return
+      await aiden.grantBrowserPermission(); await refresh()
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Browser permission could not be granted') }
     finally { setBusy(false) }
   }
-  if (error) return <p style={{ ...settingsTextStyle, color: 'var(--red)' }}>{error}</p>
-  if (!snapshot) return <p style={settingsTextStyle}>Checking system readiness…</p>
-  const summary = presentReadinessSummary(snapshot)
+  const summary = snapshot ? presentReadinessSummary(snapshot) : null
   return (
     <div style={{ display: 'grid', gap: 8 }}>
-      <div className={`readiness-summary is-${summary.tone}`}><strong>{summary.title}</strong><span>{summary.detail}</span></div>
+      {error || readinessError ? <p role="alert" style={{ ...settingsTextStyle, color: 'var(--red)' }}>{error || readinessError}</p>
+        : checking || !snapshot ? <p role="status" style={settingsTextStyle}>Checking system readiness…</p>
+        : <>
+      {summary && <div className={`readiness-summary is-${summary.tone}`}><strong>{summary.title}</strong><span>{summary.detail}</span></div>}
       {snapshot.items.map((item) => (
         <div key={item.id} style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 8, background: 'var(--bg2)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
             <strong style={{ color: 'var(--text)', fontSize: 12 }}>{item.title}</strong>
-            <StatusBadge tone={item.healthy ? 'ready' : ['setup_available', 'needs_setup'].includes(item.state) ? 'disabled' : item.severity === 'error' ? 'failed' : 'attention'}>{item.healthy ? 'Ready' : ['setup_available', 'needs_setup'].includes(item.state) ? 'Not configured' : 'Needs attention'}</StatusBadge>
+            <StatusBadge tone={presentReadinessItem(item).tone}>{presentReadinessItem(item).label}</StatusBadge>
           </div>
           <p style={{ ...settingsTextStyle, margin: '6px 0 0' }}>{item.detail}</p>
+          {item.id === 'browser' && <details style={settingsTextStyle}>
+            <summary>Browser setup and privacy</summary>
+            <p>Use a local Chrome or Edge installation. Aiden keeps the workspace browser profile separate from your everyday browser. Website sign-in stays in that profile.</p>
+            <p>Connect a model, allow browser access, then ask Aiden to inspect a page you own. Review the target and permissions before any change. Use Take control for login; return control explicitly when finished.</p>
+            <p>Existing-browser attachment is optional and explicit in the Aiden terminal: <code>/browser attach</code>. Never expose its debugging port to a public network.</p>
+            <p>Origin and file access, action budgets and cancellation remain enforced. Downloads are untrusted files; Aiden does not run them automatically. Background workers, WebSockets and unrestricted page scripts are not supported by the scoped browser route.</p>
+          </details>}
           {item.availableActions.includes('manage_provider') && <button type="button" className="nav-btn" onClick={onOpenModels}>Manage AI & Models</button>}
           {item.availableActions.includes('manage_apps') && <button type="button" className="nav-btn" onClick={onOpenApps}>Manage Apps</button>}
           {item.availableActions.includes('review_browser_permission') && <button type="button" className="nav-btn" disabled={busy} onClick={() => { void grantBrowser() }}>{busy ? 'Granting…' : 'Review and grant browser permission'}</button>}
         </div>
       ))}
-      <button type="button" className="nav-btn" disabled={busy} onClick={() => { void refresh() }}>Refresh readiness</button>
+      </>}
+      <button type="button" className="nav-btn" disabled={busy} aria-disabled={checking || undefined} aria-busy={checking || undefined} onClick={() => { if (!checking) { setError(null); void refresh() } }}>{checking ? 'Checking readiness…' : error || readinessError ? 'Recheck' : 'Refresh readiness'}</button>
     </div>
   )
 }
 
 function AIModelsSettings({ sessionId, readOnly }: { sessionId: string; readOnly: boolean }) {
+  const [effortChoice, setEffortChoice] = useState<{ providerId: string; modelId: string; effort: string | null } | null>(null)
   const [connectionKind, setConnectionKind] = useState<ModelConnectionKind | null>(null)
   const [snapshot, setSnapshot] = useState<aiden.WorkbenchProviderSnapshot | null>(null)
   const [providerId, setProviderId] = useState('')
@@ -6503,10 +6616,18 @@ function AIModelsSettings({ sessionId, readOnly }: { sessionId: string; readOnly
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [auth, setAuth] = useState<aiden.WorkbenchAuthSession | null>(null)
+  const [authCopy, setAuthCopy] = useState('')
+  const authPending = auth?.state === 'starting' || auth?.state === 'waiting_for_user'
+  const providerLoadGeneration = useRef(0)
+  const providerScope = useRef(sessionId)
+  providerScope.current = sessionId
   const reload = useCallback(async () => {
+    if (providerScope.current !== sessionId) return
+    const generation = ++providerLoadGeneration.current
     setError(null)
     try {
       const next = await aiden.loadProviderSetup(sessionId)
+      if (providerScope.current !== sessionId || generation !== providerLoadGeneration.current) return
       setSnapshot(next)
       const selected = next.sessionSelection ?? next.defaultSelection
       const destination = parseWorkbenchDestination(window.location.search)
@@ -6517,22 +6638,36 @@ function AIModelsSettings({ sessionId, readOnly }: { sessionId: string; readOnly
       setConnectionKind((current) => current ?? nextKind)
       setProviderId((current) => current || initialProvider?.id || '')
       setModelId((current) => current || (initialProvider?.id === selected?.providerId ? selected?.modelId : initialProvider?.models[0]?.id) || '')
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Provider setup is unavailable') }
+    } catch (cause) { if (providerScope.current === sessionId && generation === providerLoadGeneration.current) setError(cause instanceof Error ? cause.message : 'Provider setup is unavailable') }
   }, [sessionId])
-  useEffect(() => { void reload() }, [reload])
+  useEffect(() => { setSnapshot(null); setProviderId(''); setModelId(''); setEffortChoice(null); setAuth(null); void reload(); return () => { providerLoadGeneration.current += 1 } }, [reload])
   useEffect(() => {
-    if (!auth || ['connected', 'failed', 'expired'].includes(auth.state)) return
+    if (!auth || !authPending) return
+    let active = true
     const timer = window.setInterval(() => {
       void aiden.loadProviderAuthSession(auth.authSessionId).then((next) => {
-        setAuth(next)
+        if (!active) return
+        setAuth(current => current?.authSessionId === next.authSessionId && ['starting', 'waiting_for_user'].includes(current.state) ? next : current)
         if (next.state === 'connected') void reload()
       }).catch(() => undefined)
     }, 1_000)
-    return () => window.clearInterval(timer)
-  }, [auth, reload])
+    return () => { active = false; window.clearInterval(timer) }
+  }, [auth, authPending, reload])
+  const copyAuthValue = async (value: string, label: string) => {
+    try { await navigator.clipboard.writeText(value); setAuthCopy(`${label} copied.`) }
+    catch { setAuthCopy(`Select and copy the ${label.toLowerCase()} shown above.`) }
+  }
   const provider = snapshot?.providers.find((item) => item.id === providerId) ?? null
   const modelId = provider?.models.some((model) => model.id === modelChoice) ? modelChoice : provider?.models[0]?.id ?? ''
+  const selected = snapshot?.sessionSelection ?? snapshot?.defaultSelection
+  const effortLevels = provider?.models.find((model) => model.id === modelId)?.reasoningLevels ?? []
+  const selectedEffort = selected?.providerId === providerId && selected.modelId === modelId ? selected.reasoningEffort : undefined
+  const candidateEffort = effortChoice?.providerId === providerId && effortChoice.modelId === modelId ? effortChoice.effort : selectedEffort
+  const reasoningEffort = candidateEffort && effortLevels.includes(candidateEffort) ? candidateEffort : null
+  const updateEffort = (effort: string | null) => setEffortChoice({ providerId, modelId, effort })
+  const modelOptions = { providerId, modelId, ...(effortLevels.length ? { reasoningEffort } : {}) }
   const chooseProvider = (nextId: string) => {
+    setEffortChoice(null)
     setProviderId(nextId)
     setModelId(snapshot?.providers.find((item) => item.id === nextId)?.models[0]?.id || '')
     setError(null)
@@ -6593,10 +6728,25 @@ function AIModelsSettings({ sessionId, readOnly }: { sessionId: string; readOnly
             <span style={{ color: provider.healthy ? 'var(--green)' : provider.configured ? 'var(--orange)' : 'var(--muted2)', fontSize: 11, fontFamily: 'var(--mono)' }}>{provider.connectionState.replace(/_/g, ' ')}{provider.credentialHint ? ` · ${provider.credentialHint}` : ''}</span>
           </div>
           <label style={settingsTextStyle}>Model
-            <select value={modelId} onChange={(event) => setModelId(event.target.value)} style={{ width: '100%', marginTop: 5, padding: 8, background: 'var(--bg2)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6 }}>
-              {provider.models.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
+            <select value={modelId} onChange={(event) => { setModelId(event.target.value); setEffortChoice(null) }} style={{ width: '100%', marginTop: 5, padding: 8, background: 'var(--bg2)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6 }}>
+              {provider.models.map((model) => <option key={model.id} value={model.id}>{model.displayName}{model.catalogueStatus === 'listed' ? ' · Listed for your account' : model.catalogueStatus === 'not_listed' ? ' · Not listed' : model.catalogueStatus === 'unverified' ? ' · Availability unchecked' : ''}</option>)}
             </select>
           </label>
+          {effortLevels.length > 0 && (
+            <fieldset disabled={busy !== null} style={{ display: 'grid', gap: 6, border: '1px solid var(--border)', borderRadius: 6 }}>
+              <legend>Reasoning</legend>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {effortLevels.includes('low') && <button type="button" className="nav-btn" aria-pressed={reasoningEffort === 'low'} onClick={() => updateEffort(selectReasoningProfile(providerId, modelId, 'fast', effortLevels).reasoningEffort)}>Aiden Fast</button>}
+                {effortLevels.includes('high') && <button type="button" className="nav-btn" aria-pressed={reasoningEffort === 'high'} onClick={() => updateEffort(selectReasoningProfile(providerId, modelId, 'thinking', effortLevels).reasoningEffort)}>Aiden Thinking</button>}
+              </div>
+              <label style={settingsTextStyle}>Thinking level
+                <select value={reasoningEffort ?? ''} onChange={(event) => updateEffort(event.target.value || null)}>
+                  <option value="">Provider default</option>
+                  {effortLevels.map((level) => <option key={level} value={level}>{level}</option>)}
+                </select>
+              </label>
+            </fieldset>
+          )}
           {provider.authKinds.includes('local') && <p style={settingsTextStyle}>Start Ollama on this computer and install a model, then select Refresh models. Aiden does not download models automatically.</p>}
           {provider.models.length === 0 && <p role="status" style={settingsTextStyle}>No models are available. Check the provider connection and refresh models.</p>}
           {provider.authKinds.includes('api_key') && (
@@ -6606,20 +6756,41 @@ function AIModelsSettings({ sessionId, readOnly }: { sessionId: string; readOnly
             </form>
           )}
           {provider.authKinds.includes('oauth') && (
-            <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => {
-              setBusy('oauth'); setError(null)
+            <button type="button" className="nav-btn" disabled={busy !== null || authPending} onClick={() => {
+              setBusy('oauth'); setError(null); setAuthCopy('')
               void aiden.startProviderOAuth(provider.id).then(setAuth).catch((cause) => setError(cause instanceof Error ? cause.message : 'Sign-in failed')).finally(() => setBusy(null))
             }}>Connect with {provider.displayName}</button>
           )}
-          {auth && <p style={settingsTextStyle}>Sign-in: <strong style={{ color: auth.state === 'connected' ? 'var(--green)' : auth.state === 'failed' ? 'var(--red)' : 'var(--orange)' }}>{auth.state.replace(/_/g, ' ')}</strong>{auth.userCode ? ` · code ${auth.userCode}` : ''}{auth.detail ? ` · ${auth.detail}` : ''}</p>}
+          {auth?.providerId === provider.id && <section className="surface-card provider-sign-in" aria-label="Provider sign-in">
+            <p role="status">{{
+              starting: 'Requesting sign-in…', waiting_for_user: 'Waiting for your approval', connected: 'Connected and verified',
+              denied: 'Authorization denied. Start again when ready.', expired: 'The code expired. Request a fresh code.',
+              cancelled: 'Sign-in cancelled.', failed: 'Sign-in could not be verified. Try again.',
+            }[auth.state]}</p>
+            {authPending && auth.verificationUri === 'https://auth.openai.com/codex/device' && auth.userCode && <>
+              <p>Enter <code>{auth.userCode}</code> on the official sign-in page. This code is for you alone.</p>
+              <a href={auth.verificationUri} target="_blank" rel="noopener noreferrer">{auth.verificationUri}</a>
+              <div className="onboarding-actions">
+                <button className="nav-btn" type="button" onClick={() => void copyAuthValue(auth.userCode!, 'Code')}>Copy Code</button>
+                <button className="nav-btn" type="button" onClick={() => void copyAuthValue(auth.verificationUri!, 'URL')}>Copy URL</button>
+                <a className="nav-btn" href={auth.verificationUri} target="_blank" rel="noopener noreferrer">Open Sign-in Page</a>
+              </div>
+            </>}
+            {authPending && <button className="nav-btn" type="button" disabled={busy !== null} onClick={() => {
+              setBusy('cancel-oauth')
+              void aiden.cancelProviderAuthSession(auth.authSessionId).then(setAuth)
+                .catch(() => setError('Cancellation could not be confirmed.')).finally(() => setBusy(null))
+            }}>Cancel sign-in</button>}
+            {authCopy && <p role="status">{authCopy}</p>}
+          </section>}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button type="button" className="nav-btn" disabled={busy !== null || !modelId} onClick={() => { void act('test', () => aiden.testProvider({ providerId, modelId })) }}>Test connection</button>
-            <button type="button" className="nav-btn" disabled={busy !== null || !modelId || !sessionId} onClick={() => { void act('session', () => aiden.setSessionModel({ sessionId, providerId, modelId })) }}>Use for this chat</button>
-            <button type="button" className="nav-btn" disabled={busy !== null || !modelId} onClick={() => { void act('default', () => aiden.setDefaultModel({ providerId, modelId })) }}>Make default</button>
+            <button type="button" className="nav-btn" disabled={busy !== null || !modelId || !sessionId} onClick={() => { void act('session', () => aiden.setSessionModel({ sessionId, ...modelOptions })) }}>Use for this chat</button>
+            <button type="button" className="nav-btn" disabled={busy !== null || !modelId} onClick={() => { void act('default', () => aiden.setDefaultModel(modelOptions)) }}>Make default</button>
             <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => { void act('models', () => aiden.refreshProviderModels(providerId)) }}>Refresh models</button>
             {provider.configured && <button type="button" className="nav-btn" disabled={busy !== null} onClick={() => { void act('disconnect', () => aiden.disconnectProvider(providerId)) }}>Disconnect</button>}
           </div>
-          <p style={settingsTextStyle}>Changes affect future Jobs. A running Job keeps the provider and model captured when it was admitted.</p>
+          <p style={settingsTextStyle}>Changes affect future Jobs. A running Job keeps the provider, model, and reasoning setting captured when it was admitted.</p>
         </>
       )}
       {error && <p role="alert" style={{ ...settingsTextStyle, color: 'var(--red)' }}>{error}</p>}
@@ -6637,6 +6808,21 @@ function SettingsDrawer() {
     appearance, setAppearance, density, setDensity, setMainView, openWorkbenchDestination, resumeOnboarding, sessionId,
     selectedContext, currentConvId,
   } = useDevOS()
+  const drawerRef = useRef<HTMLDialogElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    const drawer = drawerRef.current
+    if (!drawer) return
+    const opener = document.activeElement
+    drawer.showModal()
+    closeRef.current?.focus()
+    return () => {
+      drawer.close()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
+  }, [])
+
   const modelSessionId = selectedContext.sessionId || currentConvId || sessionId
   const [codingHealth, setCodingHealth] = useState<aiden.ExternalCodingHealth | null>(null)
   const [codingHealthError, setCodingHealthError] = useState<string | null>(null)
@@ -6694,15 +6880,21 @@ function SettingsDrawer() {
   }, [settingsTab])
 
   return (
-    <>
-      <div onClick={() => setSettingsOpen(false)} style={{
-        position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
-        zIndex: 200, backdropFilter: 'blur(2px)',
-      }} />
-      <div className="settings-drawer" style={{
-        position: 'fixed', top: 0, right: 0, bottom: 0,
+    <dialog
+      ref={drawerRef}
+      className="settings-drawer"
+      aria-labelledby="workbench-settings-title"
+      onCancel={(event) => { event.preventDefault(); setSettingsOpen(false) }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return
+        const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) setSettingsOpen(false)
+      }}
+      style={{
+        position: 'fixed', inset: '0 0 0 auto', margin: 0, height: '100%', maxHeight: 'none', maxWidth: 'none',
+        padding: 0, border: 0, color: 'inherit',
         background: 'var(--bg1)', borderLeft: '1px solid var(--border)',
-        zIndex: 201, display: 'flex', flexDirection: 'column',
+        zIndex: 201, flexDirection: 'column',
         animation: 'slideIn 0.25s ease-out',
       }}>
         {/* Header */}
@@ -6711,8 +6903,8 @@ function SettingsDrawer() {
           justifyContent: 'space-between', padding: '0 20px',
           borderBottom: '1px solid var(--border)', flexShrink: 0,
         }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontFamily: 'var(--sans)', fontSize: 14, fontWeight: 650, color: 'var(--text)' }}><ProductIcon name="settings" size={17} />Settings</span>
-          <button onClick={() => setSettingsOpen(false)} style={{
+          <span id="workbench-settings-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontFamily: 'var(--sans)', fontSize: 14, fontWeight: 650, color: 'var(--text)' }}><ProductIcon name="settings" size={17} />Settings</span>
+          <button ref={closeRef} type="button" onClick={() => setSettingsOpen(false)} style={{
             background: 'none', border: 'none', color: 'var(--muted)',
             cursor: 'pointer', fontSize: 18, padding: '0 4px',
           }} aria-label="Close settings"><ProductIcon name="close" size={18} /></button>
@@ -6885,6 +7077,9 @@ function SettingsDrawer() {
 
           {settingsTab === 'pro' && (
             <SettingsSection title="Plan & Billing">
+              <AccountSetupPanel showPlans />
+              <details className="apps-provider-diagnostics">
+              <summary>Legacy product access</summary>
               <div style={{ padding: '14px 16px', marginBottom: 14, border: '1px solid var(--border)', borderRadius: 8, background: 'var(--bg2)' }}>
                 <div style={{ color: 'var(--muted2)', font: '11px var(--mono)', marginBottom: 6 }}>Current access</div>
                 <strong style={{ color: 'var(--text)', fontSize: 14 }}>
@@ -6914,11 +7109,10 @@ function SettingsDrawer() {
                   onClick={() => { void refreshCommercialStatus().then((result) => setLicenseMsg(result.success
                     ? { type: 'success', text: 'Access refreshed from verified billing state.' }
                     : { type: 'error', text: result.error ?? 'Access could not be refreshed.' })) }}>Refresh access</button>
-                <button type="button" className="nav-btn" onClick={() => setPricingOpen(true)}>Open Plan &amp; Billing</button>
                 {licenseStatus.accountUrl && <a className="nav-btn" href={licenseStatus.accountUrl} target="_blank" rel="noopener noreferrer"
                   style={{ textDecoration: 'none' }}>Manage subscription &amp; devices</a>}
               </div>
-              <p style={settingsTextStyle}>Aiden Free remains available without payment. Pro Beta is $19 USD per month and includes private Content Studio access on up to two devices.</p>
+              </details>
             </SettingsSection>
           )}
 
@@ -7105,8 +7299,7 @@ function SettingsDrawer() {
           {settingsTab === 'debug' && <DebugPanel />}
         </div>
         </div>
-      </div>
-    </>
+    </dialog>
   )
 }
 
@@ -7155,7 +7348,6 @@ export default function Home() {
 
   // ── UI Mode ─────────────────────────────────────────────────
   const [uiMode,         setUIMode]         = useState<UIMode>('focus')
-  const [execMode,       setExecMode]       = useState<ExecMode>('auto')
   const [historyOpen,    setHistoryOpen]    = useState(true)
   const [liveViewOpen,   setLiveViewOpen]   = useState(false)
   const [activityOpen,   setActivityOpen]   = useState(false)
@@ -7196,13 +7388,14 @@ export default function Home() {
   const [conversationsHydrated, setConversationsHydrated] = useState(false)
   const conversationsRef = useRef<Conversation[]>([])
   const [currentConvId,  setCurrentConvId]  = useState<string>('')
-  const [input,          setInput]          = useState('')
+  const continuation = useTaskContinuation(currentConvId)
+  const { mode: execMode, setMode: setExecMode } = continuation
+  const { input, setInput, attachments, setAttachments } = continuation
 
   // ── Activity / screenshot ───────────────────────────────────
   const [activityLogs,   setActivityLogs]   = useState<ActivityLog[]>([])
   const [liveActivity,   setLiveActivity]   = useState<LiveActivityItem[]>([])
   const liveActivityByJobRef = useRef(new Map<string, LiveActivityItem[]>())
-  const [attachments,    setAttachments]    = useState<aiden.WorkbenchAttachment[]>([])
   const [runProjection,  setRunProjection]  = useState<aiden.WorkbenchRunProjection | null>(null)
   const [runArtifacts,   setRunArtifacts]   = useState<aiden.WorkbenchArtifact[]>([])
   const [capabilities,   setCapabilities]   = useState<aiden.WorkbenchCapabilities | null>(null)
@@ -7770,7 +7963,7 @@ export default function Home() {
   const [recentTasks,    setRecentTasks]    = useState<any[]>([])
 
   // ── Session ID ──────────────────────────────────────────────
-  const [sessionId] = useState<string>(() => {
+  const [fallbackSessionId] = useState<string>(() => {
     if (typeof window === 'undefined') return `session_${Date.now()}`
     const stored = sessionStorage.getItem('devos_session')
     if (stored) return stored
@@ -7778,6 +7971,11 @@ export default function Home() {
     sessionStorage.setItem('devos_session', newId)
     return newId
   })
+  const sessionId = continuation.sessionId || fallbackSessionId
+  useEffect(() => {
+    if (!continuation.ready) return
+    setOnboardingDone(Boolean(continuation.draft.onboardingComplete || continuation.record?.admission))
+  }, [continuation.ready, continuation.record, continuation.draft.onboardingComplete])
 
   // ── Settings state ──────────────────────────────────────────
   const [providers,       setProviders]       = useState<any[]>([])
@@ -7834,50 +8032,50 @@ export default function Home() {
     aiden.loadCommercialStatus<CommercialWorkbenchStatus>().then(setLicenseStatus).catch(() => {})
   }, [])
 
-  // ── Load conversations from localStorage + backend ───────────
+  // Browser storage belongs to the origin. The current Workbench session list
+  // supplies project ownership before any cached conversation is displayed.
   useEffect(() => {
-    let loaded: Conversation[] = []
+    let cached: Conversation[] = []
     try {
       const saved = localStorage.getItem('devos_conversations')
       if (saved) {
         const parsed = JSON.parse(saved)
-        if (Array.isArray(parsed)) loaded = parsed
+        if (Array.isArray(parsed)) cached = parsed
       }
     } catch {}
-    conversationsRef.current = loaded
-    setConversations(loaded)
-    setConversationsHydrated(true)
-    // Fetch backend sessions and merge in any not already in localStorage
-    aiden.listSessions()
-      .then((sessions) => {
-        if (!sessions.length) return
-        setConversations(prev => {
-          const byId = new Map(prev.map((conversation) => [conversation.id, conversation]))
-          for (const session of sessions) {
-            const existing = byId.get(session.id)
-            byId.set(session.id, {
-              id: session.id,
-              title: session.label || existing?.title || 'Untitled',
-              timestamp: session.lastActive,
-              messages: existing?.messages ?? [],
-              channels: existing?.channels,
-              depth: existing?.depth,
-              sessionId: session.id,
-              jobId: session.jobId,
-              attemptId: session.attemptId,
-              runId: session.runId,
-              status: session.status,
-            })
-          }
-          const next = Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp)
-          conversationsRef.current = next
-          return next
-        })
+    const cachedById = new Map(cached
+      .filter((conversation) => conversation && typeof conversation.id === 'string' && Array.isArray(conversation.messages))
+      .map((conversation) => [conversation.id, conversation]))
+    let active = true
+    void aiden.listSessions().then((sessions) => {
+      if (!active) return
+      setConversations((prev) => {
+        // Rows created during this page lifetime are already bound to this
+        // Workbench instance. Reuse browser data only for server-listed IDs.
+        const byId = new Map(prev.map((conversation) => [conversation.id, conversation]))
+        for (const session of sessions) {
+          const existing = byId.get(session.id) ?? cachedById.get(session.id)
+          byId.set(session.id, {
+            id: session.id,
+            title: session.label || existing?.title || 'Untitled',
+            timestamp: session.lastActive,
+            messages: existing?.messages ?? [],
+            channels: existing?.channels,
+            depth: existing?.depth,
+            sessionId: session.id,
+            jobId: session.jobId,
+            attemptId: session.attemptId,
+            runId: session.runId,
+            status: session.status,
+          })
+        }
+        return Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp)
       })
-      .catch(() => {})
+      setConversationsHydrated(true)
+    })
+    return () => { active = false }
   }, [])
 
-  // ── Save conversations to localStorage ──────────────────────
   useEffect(() => {
     conversationsRef.current = conversations
     const messagesByConversation = new Map<string, Message[]>()
@@ -7886,8 +8084,10 @@ export default function Home() {
       if (conversation.sessionId) messagesByConversation.set(conversation.sessionId, conversation.messages)
     }
     conversationMessagesRef.current = messagesByConversation
-    try { localStorage.setItem('devos_conversations', JSON.stringify(conversations)) } catch {}
-  }, [conversations])
+    if (conversationsHydrated) {
+      try { localStorage.setItem('devos_conversations', JSON.stringify(conversations)) } catch {}
+    }
+  }, [conversations, conversationsHydrated])
 
   // ── Keyboard shortcuts ──────────────────────────────────────
   useEffect(() => {
@@ -7895,7 +8095,6 @@ export default function Home() {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); startNewChat() }
       if (e.key === 'Escape') {
         if (uiMode === 'watch') setUIMode('focus')
-        if (settingsOpen) setSettingsOpen(false)
         if (plusMenuOpen) { setPlusMenuOpen(false); setActiveSubmenu(null); setMiniPrompt(null) }
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'p') {
@@ -8052,15 +8251,6 @@ export default function Home() {
     syncForegroundLifecycle(job.jobId)
   }, [selectContext, syncForegroundLifecycle])
 
-  const saveToConversation = useCallback((msgs: Message[]) => {
-    const title = msgs.find(m => m.role === 'user')?.content.slice(0, 40) || 'New Chat'
-    setConversations(prev => {
-      const existing = prev.find(c => c.id === currentConvId)
-      if (existing) return prev.map(c => c.id === currentConvId ? { ...c, messages: msgs } : c)
-      return [{ id: currentConvId, title, timestamp: Date.now(), messages: msgs }, ...prev]
-    })
-  }, [currentConvId])
-
   // ── Stop execution ───────────────────────────────────────────
   const stopExecution = useCallback(async () => {
     const rid = workbenchControllerRef.current.snapshot().selected.runId ?? activeRunIdRef.current
@@ -8088,6 +8278,19 @@ export default function Home() {
       return
     }
     const requestSessionId = currentConvId || sessionId
+    let draft: { requestKey: string; mode: 'chat' | 'work' } | undefined
+    if (!overrideText) {
+      try {
+        const saved = await continuation.prepare(text)
+        const previous = messages.filter(message => message.role === 'user').at(-1)?.content ?? ''
+        const mode = saved.mode === 'auto' && saved.attachmentIds.length > 0
+          ? 'work' : routeConversationRequest(saved.mode, text, previous)
+        draft = { requestKey: saved.requestKey, mode }
+      } catch (error) {
+        setThinking({ stage: 'recovery', message: error instanceof Error ? error.message : 'Pending task could not be saved.' })
+        return
+      }
+    }
     if (selectedContext.sessionId !== requestSessionId || selectedContext.jobId !== null) {
       selectContext(emptySelection(requestSessionId), true)
     }
@@ -8108,8 +8311,7 @@ export default function Home() {
     const newMessages = [...messages, userMsg]
     conversationMessagesRef.current.set(requestSessionId, newMessages)
     setMessages(newMessages)
-    if (!overrideText) setInput('')
-    setAttachments([])
+    // The normal admission transaction clears a submitted draft.
     setLiveActivity([])
     if (!overrideText && inputRef.current) inputRef.current.style.height = 'auto'
     setIsStreaming(true)
@@ -8152,13 +8354,14 @@ export default function Home() {
           runId: admittedRunId ?? undefined,
         }, ...prev]
       })
-      if (isForeground()) { setMessages(turnMessages); saveToConversation(turnMessages) }
+      if (isForeground()) setMessages(turnMessages)
     }
 
     // Send onto the v4 safe job path; stream the reply + activity back. Tool calls
     // and verified/unverified verdicts go to the Activity view, NOT the chat.
     await aiden.runTask(userMsg.content, {
       onAdmission: (admission) => {
+        if (draft) void continuation.reconcile().catch(() => {})
         const attachToForeground = shouldAttachAdmission(
           workbenchControllerRef.current.snapshot().selected,
           requestSessionId,
@@ -8223,6 +8426,7 @@ export default function Home() {
         if (isForeground()) refreshProjection()
       },
       onError: (message) => {
+        if (draft) void continuation.reconcile().catch(() => {})
         if (admittedJobId && admittedAttemptId && admittedRunId !== null) {
           aiden.clearRunHandle({ jobId: admittedJobId, attemptId: admittedAttemptId, runId: admittedRunId })
         }
@@ -8241,9 +8445,10 @@ export default function Home() {
       },
     }, { signal: followController.signal }, {
       sessionId: requestSessionId,
+      draft,
       attachmentIds: attachmentSnapshot.map((attachment) => attachment.id),
     })
-  }, [input, attachments, isStreaming, messages, saveToConversation, selectedContext, currentConvId, sessionId, selectContext, publishController, executionAvailable, workbenchReadOnly, refreshProjection, recordLiveActivity])
+  }, [input, attachments, isStreaming, messages, selectedContext, currentConvId, sessionId, selectContext, publishController, executionAvailable, workbenchReadOnly, refreshProjection, recordLiveActivity, continuation])
 
   // ── Quick upload (chat + button) ────────────────────────────
   const handleQuickUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
@@ -8383,6 +8588,7 @@ export default function Home() {
   // ── Context value ───────────────────────────────────────────
   const ctxValue: DevOSCtxType = {
     uiMode, setUIMode, execMode, setExecMode,
+    draftReady: continuation.ready && !continuation.pending && (!currentConvId || continuation.sessionId === currentConvId),
     historyOpen, setHistoryOpen, liveViewOpen, setLiveViewOpen, collapseLiveExecution, reopenLiveExecution,
     activityOpen, setActivityOpen, settingsOpen, setSettingsOpen,
     settingsTab, setSettingsTab, mainView, setMainView, openWorkbenchDestination,
@@ -8437,7 +8643,12 @@ export default function Home() {
       height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
       background: 'var(--bg)', color: 'var(--muted)', fontFamily: 'var(--mono)', fontSize: 12,
     }}>
-      loading...
+      {continuation.error ? (
+        <section role="alert">
+          <p>{continuation.error}</p>
+          <button type="button" onClick={() => window.location.reload()}>Reload Workbench</button>
+        </section>
+      ) : <span role="status">Loading Workbench…</span>}
     </div>
   )
 
@@ -8503,8 +8714,8 @@ export default function Home() {
               />
             )}
             {mainView === 'artifacts' && <ArtifactsView />}
-            {mainView === 'apps' && <AppsView />}
-            {mainView === 'connections' && <ConnectionsWorkspace onNavigate={openWorkbenchDestination} />}
+            {(mainView === 'apps' || mainView === 'connections') && <AppsView />}
+            {mainView === 'content-studio' && <ContentStudioComingSoon />}
             {mainView === 'skills' && <section className="workspace-surface" aria-label="Skills and tools"><h1>Skills &amp; Tools</h1><SkillsManager /><ProductButton onClick={() => openWorkbenchDestination({ settings: 'capabilities' })}>Manage capability extensions</ProductButton></section>}
             {mainView === 'brain' && <section className="workspace-surface" aria-label="Brain"><LearningSettingsTab standalone /></section>}
             {mainView === 'automations' && <AutomationsView />}
@@ -8538,6 +8749,16 @@ export default function Home() {
         )}
         {onboardingDone === false && onboardingVisible && (
           <OnboardingModal
+            key={currentConvId || sessionId}
+            sessionId={currentConvId || sessionId}
+            draft={input}
+            onDraftChange={setInput}
+            attachmentNames={attachments.map(attachment => attachment.name)}
+            mode={execMode}
+            progress={continuation.draft}
+            onProgress={continuation.update}
+            persistenceStatus={continuation.error || (!continuation.ready ? 'Loading saved progress…' : continuation.saving ? 'Saving progress…' : 'Progress saved on this computer.')}
+            canEdit={continuation.ready && !continuation.pending && !continuation.error}
             onOpenSettings={(tab, connectionKind) => { openWorkbenchDestination({ settings: tab, connectionKind }) }}
             onOpenApps={() => { openWorkbenchDestination({ view: 'apps' }) }}
             onDismiss={() => { setOnboardingVisible(false) }}
@@ -8548,6 +8769,7 @@ export default function Home() {
               } catch { /* Completion does not require browser storage. */ }
               setMainView('chat')
               setInput(choice)
+              continuation.update({ onboardingComplete: true })
               setOnboardingDone(true)
             }}
           />

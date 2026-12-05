@@ -20,6 +20,8 @@ import { registerIntegrationTools, type IntegrationToolScope } from './tools';
 import { IntegrationTriggerBoundary } from './triggerBoundary';
 import { AccountClient, type AccountClientPort } from '../product/accountClient';
 
+import { ManagedClient } from '../product/managedClient';
+
 export function integrationLocalScope(cwd = process.cwd()): IntegrationToolScope {
   const absolute = path.resolve(cwd);
   const canonical = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
@@ -31,6 +33,7 @@ export function integrationLocalScope(cwd = process.cwd()): IntegrationToolScope
 
 export interface IntegrationRuntime {
   accountClient?: AccountClientPort;
+  managedClient?: ManagedClient;
   scope: IntegrationToolScope;
   providers: IntegrationProviderRegistry;
   accounts: ConnectedAccountAuthority;
@@ -78,6 +81,7 @@ export function createIntegrationRuntime(options: {
   const triggers = new IntegrationTriggerBoundary({ db: options.db, accounts });
   if (options.toolRegistry) registerIntegrationTools(options.toolRegistry, actions, scope, resolver);
   return {
+    ...(process.env.AIDEN_MANAGED_TEST === '1' ? { managedClient: new ManagedClient({ db: options.db, secrets, scope, origin: () => process.env.AIDEN_BILLING_ORIGIN }) } : {}),
     accountClient: new AccountClient({ db: options.db, secrets, scope, origin: () => process.env.AIDEN_BILLING_ORIGIN }),
     scope, providers, accounts, schemas, secrets, actions, resolver, triggers,
     ...(fakeProvider ? { fakeProvider } : {}),

@@ -571,6 +571,8 @@ export interface WorkbenchAppConnection {
 }
 
 export interface WorkbenchProviderModel {
+  catalogueStatus?: 'unverified' | 'listed' | 'not_listed';
+  reasoningLevels?: readonly string[]
   id: string;
   displayName: string;
   contextLength?: number;
@@ -581,6 +583,11 @@ export interface WorkbenchProviderModel {
 }
 
 export interface WorkbenchProviderProjection {
+  verification?: {
+    discovered: boolean; installed: boolean | null; configured: boolean;
+    authenticated: boolean; compatible: boolean; ready: boolean; tested: boolean;
+    modelId: string | null; checkedAt: string | null;
+  };
   id: string;
   displayName: string;
   description: string;
@@ -600,8 +607,8 @@ export interface WorkbenchProviderProjection {
 
 export interface WorkbenchProviderSnapshot {
   providers: WorkbenchProviderProjection[];
-  defaultSelection: { providerId: string; modelId: string } | null;
-  sessionSelection: { sessionId: string; providerId: string; modelId: string } | null;
+  defaultSelection: { providerId: string; modelId: string; reasoningEffort?: string } | null;
+  sessionSelection: { sessionId: string; providerId: string; modelId: string; reasoningEffort?: string } | null;
   secretStorage: { backend: string; available: boolean; protectedByOs: boolean; detail: string };
 }
 
@@ -609,7 +616,7 @@ export interface WorkbenchAuthSession {
   authSessionId: string;
   providerId: string;
   method: 'oauth' | 'device_code';
-  state: 'starting' | 'waiting_for_user' | 'connected' | 'failed' | 'expired';
+  state: 'starting' | 'waiting_for_user' | 'connected' | 'failed' | 'expired' | 'denied' | 'cancelled';
   createdAt: number;
   expiresAt: number;
   verificationUri?: string;
@@ -824,6 +831,43 @@ export async function accountAction(action: 'status' | 'begin' | 'disconnect'): 
   return value;
 }
 
+export interface ManagedTestOverview {
+  mode: 'test';
+  productionAvailable: false;
+  subscription?: { plan: 'free' | 'pro' | 'pro-plus' | null; status: string; periodEnd: number | null };
+  access?: { product: string; source: string; periodStart: number; accessExpiresAt: number; revoked: number }[];
+  balance: { available: number };
+  funding?: { includedAvailable: number; prepaid: { paymentId: string; availableCredits: number; expiresAt: number }[] };
+  routes: { id: string; model: string; profile: string; qualification: string }[];
+  receipts: { callId: string; model: string; creditsConsumed: number; settledAt?: number; inputTokens?: number; outputTokens?: number }[];
+}
+export async function loadManagedTestOverview(): Promise<ManagedTestOverview> {
+  const response = await fetch('/api/managed/account/overview', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-workbench-token': token() }, body: '{}' });
+  if (!response.ok) throw new Error('Managed TEST usage is unavailable.');
+  const value: ManagedTestOverview = await response.json();
+  if (value.mode !== 'test' || value.productionAvailable !== false || !Array.isArray(value.receipts)) throw new Error('Managed TEST usage is unavailable.');
+  return value;
+}
+
+export function managedPlanLabel(value: ManagedTestOverview): string {
+  const time = Date.now();
+  const paid = value.access?.some(item => item.product === 'aiden-pro' && item.source === 'paid_test'
+    && item.revoked === 0 && item.periodStart <= time && item.accessExpiresAt > time);
+  if (!paid) return 'Free';
+  if (value.subscription?.plan === 'pro-plus') return 'Pro Plus';
+  if (value.subscription?.plan === 'pro') return 'Pro';
+  return 'Paid plan';
+}
+
+export async function managedAccountAction(action: 'status' | 'begin' | 'disconnect'): Promise<import('../../core/v4/product/accountContract').AccountClientState> {
+  const response = await fetch(`/api/managed/account/${action}`, { method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'x-workbench-token': token() }, body: '{}', signal: AbortSignal.timeout(15_000) });
+  const value = await response.json();
+  if (!response.ok) throw new Error('Account linking is unavailable right now. Your local work is unaffected.');
+  return value;
+}
+
 export async function loadCommercialStatus<T>(): Promise<T> {
   const response = await fetch('/api/commercial/status', { cache: 'no-store' });
   const body = await response.json() as T & { error?: string };
@@ -1012,6 +1056,11 @@ function routeEvent(ev: V4Event, handlers: TurnHandlers, state: TurnState): Rout
   const name = ev.name || ev.kind || '';
   const payload = ev.payload || {};
   switch (name) {
+    case 'assistant_reset':
+      state.gotReply = false;
+      handlers.onReplySnapshot?.('');
+      return null;
+    case 'assistant_stream':
     case 'assistant_message':
       state.gotReply = true;
       handlers.onReply?.(String(payload.text ?? ''));
@@ -1102,13 +1151,13 @@ export function parseTaskAdmission(value: unknown): TaskAdmission {
   return { accepted: true, jobId, attemptId, runId, triggerEventId, duplicate: body.duplicate === true };
 }
 
-export async function admitTask(message: string, sessionId?: string, attachmentIds: readonly string[] = []): Promise<WorkbenchRunHandle> {
+export async function admitTask(message: string, sessionId?: string, attachmentIds: readonly string[] = [], draft?: { requestKey: string; mode: 'chat' | 'work' }, managedRouteId?: string, managedPaymentId?: string): Promise<WorkbenchRunHandle> {
   let response: Response;
   try {
     response = await fetch('/api/tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-workbench-token': token() },
-      body: JSON.stringify({ message, ...(sessionId ? { sessionId } : {}), ...(attachmentIds.length ? { attachmentIds } : {}) }),
+      body: JSON.stringify({ message, ...(managedRouteId ? { executionMode: 'chat', managedRouteId, ...(managedPaymentId ? { managedPaymentId } : {}), idempotencyKey: crypto.randomUUID() } : {}), ...(draft ? { idempotencyKey: draft.requestKey, continuation: true, executionMode: draft.mode } : {}), ...(sessionId ? { sessionId } : {}), ...(attachmentIds.length ? { attachmentIds } : {}) }),
     });
   } catch { throw new Error('could not reach Aiden (is `aiden web` running?)'); }
   let body: unknown = null;
@@ -1357,6 +1406,11 @@ export function setTrustMode(level: WorkbenchTrustMode['level']): Promise<Workbe
 }
 
 async function managementRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const affectsReadiness = init?.method && init.method !== 'GET'
+    && /^\/api\/(providers|account|coding|trust|apps)(\/|$)/.test(path);
+  const invalidate = () => { if (affectsReadiness && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('aiden:readiness-invalidated')); };
+  invalidate();
+  try {
   const response = await fetch(path, {
     cache: 'no-store',
     ...init,
@@ -1369,6 +1423,7 @@ async function managementRequest<T>(path: string, init?: RequestInit): Promise<T
   const body = await response.json() as T & { error?: string };
   if (!response.ok) throw new Error(body.error || `Workbench setup request failed (HTTP ${response.status})`);
   return body;
+  } finally { invalidate(); }
 }
 
 export function loadProviderSetup(sessionId?: string): Promise<WorkbenchProviderSnapshot> {
@@ -1414,13 +1469,13 @@ export function subscribeModelSelection(listener: () => void): () => void {
   return () => { modelSelectionListeners.delete(listener); };
 }
 
-export async function setSessionModel(input: { sessionId: string; providerId: string; modelId: string }): Promise<{ sessionId: string; providerId: string; modelId: string }> {
+export async function setSessionModel(input: { sessionId: string; providerId: string; modelId: string; reasoningEffort?: string | null }): Promise<{ sessionId: string; providerId: string; modelId: string }> {
   const result = await managementRequest<typeof input>('/api/providers/model/session', { method: 'POST', body: JSON.stringify(input) });
   modelSelectionListeners.forEach((listener) => listener());
   return result;
 }
 
-export async function setDefaultModel(input: { providerId: string; modelId: string }): Promise<{ providerId: string; modelId: string }> {
+export async function setDefaultModel(input: { providerId: string; modelId: string; reasoningEffort?: string | null }): Promise<{ providerId: string; modelId: string }> {
   const result = await managementRequest<typeof input>('/api/providers/model/default', { method: 'POST', body: JSON.stringify(input) });
   modelSelectionListeners.forEach((listener) => listener());
   return result;
@@ -1434,6 +1489,10 @@ export function startProviderOAuth(providerId: string): Promise<WorkbenchAuthSes
 
 export function loadProviderAuthSession(authSessionId: string): Promise<WorkbenchAuthSession> {
   return managementRequest<WorkbenchAuthSession>(`/api/providers/auth-sessions/${encodeURIComponent(authSessionId)}`);
+}
+
+export function cancelProviderAuthSession(authSessionId: string): Promise<WorkbenchAuthSession> {
+  return managementRequest<WorkbenchAuthSession>(`/api/providers/auth-sessions/${encodeURIComponent(authSessionId)}/cancel`, { method: 'POST', body: '{}' });
 }
 
 export function loadSystemReadiness(sessionId?: string): Promise<SystemReadinessProjection> {
@@ -1767,6 +1826,17 @@ export async function completeAppConnection(connectionId: string): Promise<Workb
     { method: 'POST' },
   );
   return result.account;
+}
+
+export function loadTaskContinuation(sessionId?: string): Promise<import('./taskContinuation').ContinuationSnapshot> {
+  return managementRequest(`/api/workbench/continuation${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`);
+}
+export function loadDevelopmentEnvironment(): Promise<import('../../core/v4/workbench/developmentEnvironment').DevelopmentEnvironment> {
+  return managementRequest('/api/workbench/development-environment');
+}
+export function saveTaskContinuation(sessionId: string, expectedRevision: number, draft: import('./taskContinuation').PendingTaskDraft): Promise<import('./taskContinuation').TaskContinuation> {
+  return managementRequest('/api/workbench/continuation', { method: 'PUT', keepalive: true,
+    body: JSON.stringify({ sessionId, expectedRevision, draft }) });
 }
 
 export type McpManagementAction = 'reconnect' | 'remove' | 'review' | 'add' | 'authorize';
@@ -2411,9 +2481,9 @@ export function runTask(
   message: string,
   handlers: TurnHandlers,
   options: FollowRunOptions = {},
-  admission: { sessionId?: string; attachmentIds?: readonly string[] } = {},
+  admission: { managedRouteId?: string; managedPaymentId?: string; sessionId?: string; attachmentIds?: readonly string[]; draft?: { requestKey: string; mode: 'chat' | 'work' } } = {},
 ): Promise<void> {
-  return admitTask(message, admission.sessionId, admission.attachmentIds)
+  return admitTask(message, admission.sessionId, admission.attachmentIds, admission.draft, admission.managedRouteId, admission.managedPaymentId)
     .then((handle) => {
       handlers.onAdmission?.(handle.admission);
       handlers.onRunId?.(handle.admission.runId);

@@ -16,6 +16,7 @@ import type { AutomationRevisionSpec } from '../automation/types';
 import { projectChildExecutionVerification, type WorkbenchJobProjectionReader } from './projection';
 
 export interface WorkbenchAutomationSummary {
+  managedTestRouteId?: string;
   visual?: AutomationRevisionSpec['visual'];
   automationId: string;
   name: string;
@@ -188,6 +189,7 @@ export function createWorkbenchAutomationPort(options: {
     const spec = JSON.parse(row.spec_json) as AutomationRevisionSpec;
     return {
       automationId: row.automation_id, name: row.name, enabled: row.enabled === 1,
+      ...(spec.managedTest ? { managedTestRouteId: spec.managedTest.routeId } : {}),
       revisionId: row.current_revision_id, revisionNumber: row.revision_number,
       action: spec.action, trigger: spec.trigger, policies: spec.policies,
       ...(spec.visual ? { visual: spec.visual } : {}),
@@ -256,19 +258,20 @@ export function createWorkbenchAutomationPort(options: {
       };
     },
     create(input) {
-      requireCapability();
+      if (!input.managedTest) requireCapability();
       const created = authority.create({
         ...input,
         workspace: { rootPath: options.workspaceRoot ?? process.cwd() },
         ownerId: options.ownerId ?? input.createdBy,
         workspaceId: options.workspaceId ?? null,
-        commercialContext: 'pro',
+        commercialContext: input.managedTest ? 'managed-test' : 'pro',
       });
       return project(created.definition.id);
     },
     revise(automationId, input) {
       requireCapability();
       assertAccessible(automationId);
+      if (project(automationId).managedTestRouteId) throw new Error('Disable this Managed TEST schedule and create a new verified revision.');
       const { createdBy, ...spec } = input;
       authority.revise(automationId, {
         ...spec,
@@ -277,11 +280,14 @@ export function createWorkbenchAutomationPort(options: {
       return project(automationId);
     },
     setEnabled(automationId, enabled) {
-      requireCapability(); assertAccessible(automationId); authority.setEnabled(automationId, enabled); return project(automationId);
+      assertAccessible(automationId);
+      if (enabled || !project(automationId).managedTestRouteId) requireCapability();
+      authority.setEnabled(automationId, enabled);
+      return project(automationId);
     },
     remove(automationId, removedBy, now) {
-      requireCapability();
       assertAccessible(automationId);
+      if (!project(automationId).managedTestRouteId) requireCapability();
       const removed = authority.remove(automationId, { removedBy, ...(now !== undefined ? { now } : {}) });
       return {
         automationId: removed.id,

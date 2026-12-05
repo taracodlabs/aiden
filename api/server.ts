@@ -3700,10 +3700,12 @@ export function createApiServer(): Express {
   })
 
   // GET /api/models
-  app.get('/api/models', (_req: Request, res: Response) => {
+  app.get('/api/models', async (_req: Request, res: Response) => {
+    const localInventory = await modelRouter.syncWithOllama()
     res.json({
       compatible: modelRouter.listModels(),
       hardware:   modelRouter.getHardware(),
+      localInventory,
     })
   })
 

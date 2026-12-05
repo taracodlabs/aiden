@@ -1,115 +1,83 @@
 #!/usr/bin/env node
-// ============================================================
-// Aiden — Electron Build Preparation Script
-// Runs before electron-builder to:
-//   1. Compile TypeScript → dist/
-//   2. Build Next.js with standalone output
-//   3. Copy .next/static + public into standalone dir
-//      (Next.js standalone doesn't bundle them automatically)
-// ============================================================
+// Copyright (c) 2026 Taracod / White Lotus. All rights reserved.
 'use strict'
 
-const { execSync } = require('child_process')
-const path = require('path')
-const fs   = require('fs')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+const pkg = require('../package.json')
 
-const ROOT  = path.join(__dirname, '..')
-const DASH  = path.join(ROOT, 'dashboard-next')
-const NEXT  = path.join(DASH, '.next')
-
-function run (cmd, cwd) {
-  console.log(`\n▶ ${cmd}`)
-  execSync(cmd, { cwd: cwd || ROOT, stdio: 'inherit' })
+const root = path.resolve(__dirname, '..')
+const [archiveArg, flag = '--dir'] = process.argv.slice(2)
+if (!archiveArg || !['--dir', '--win', '--mac', '--linux'].includes(flag)) {
+  throw new Error('Usage: npm run dist -- <aiden-runtime.tgz> [--dir|--win|--mac|--linux]')
 }
+const archive = path.resolve(archiveArg)
+if (!fs.statSync(archive).isFile()) throw new Error('Provide a packed Aiden Runtime archive.')
+if (![20, 22].includes(Number(process.versions.node.split('.')[0]))) throw new Error('Use a supported Node 20 or Node 22 runtime.')
+if (flag !== '--dir' && { '--win': 'win32', '--mac': 'darwin', '--linux': 'linux' }[flag] !== process.platform) {
+  throw new Error('Build the installer on its target OS so bundled Node and SQLite match.')
+}
+const npm = process.env.npm_execpath
+if (!npm || !fs.existsSync(npm)) throw new Error('Launch the desktop build through npm.')
 
-function copyDir (src, dst) {
-  if (!fs.existsSync(src)) { console.log(`  skip (missing): ${src}`); return }
-  fs.mkdirSync(dst, { recursive: true })
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name)
-    const d = path.join(dst, entry.name)
-    if (entry.isDirectory()) copyDir(s, d)
-    else fs.copyFileSync(s, d)
+const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-desktop-'))
+const runtime = path.join(stage, 'runtime')
+fs.mkdirSync(runtime)
+const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false', PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1', PUPPETEER_SKIP_DOWNLOAD: '1' }
+function run (args, cwd) {
+  const result = spawnSync(process.execPath, args, { cwd, env, stdio: 'inherit' })
+  if (result.status !== 0) throw result.error || new Error('Desktop preparation step failed.')
+}
+run([npm, 'install', '--prefix', runtime, '--omit=dev', '--no-audit', '--no-fund', archive], stage)
+const installed = require(path.join(runtime, 'node_modules', 'aiden-runtime', 'package.json'))
+if (installed.name !== pkg.name || installed.version !== pkg.version) throw new Error('Desktop/runtime version mismatch.')
+
+for (const file of ['package.json', 'package-lock.json', 'node_modules/.package-lock.json',
+  'node_modules/aiden-runtime/.aiden-install.json']) {
+  fs.rmSync(path.join(runtime, file), { force: true })
+}
+const nodeName = process.platform === 'win32' ? 'node.exe' : 'node'
+fs.copyFileSync(process.execPath, path.join(runtime, nodeName))
+if (process.platform !== 'win32') fs.chmodSync(path.join(runtime, nodeName), 0o755)
+const nodeLicense = [path.join(path.dirname(process.execPath), 'LICENSE'), path.join(path.dirname(process.execPath), '..', 'LICENSE')]
+  .find(candidate => fs.existsSync(candidate))
+if (!nodeLicense) throw new Error('Use an official Node distribution with its license.')
+fs.copyFileSync(nodeLicense, path.join(runtime, 'NODE-LICENSE.txt'))
+fs.mkdirSync(path.join(stage, 'electron'))
+fs.mkdirSync(path.join(stage, 'assets'))
+fs.copyFileSync(path.join(root, 'scripts', 'acceptance', 'verify-desktop-runtime.cjs'), path.join(stage, 'verify-desktop-runtime.cjs'))
+for (const file of ['electron/main.js', 'electron/preload.js', 'electron/loading.html', 'assets/icon.png', 'assets/icon.ico', 'LICENSE']) {
+  if (fs.existsSync(path.join(root, file))) fs.copyFileSync(path.join(root, file), path.join(stage, file))
+}
+const { win, mac, linux, nsis, appId, productName, copyright } = pkg.build
+const { include, ...nsisSettings } = nsis
+const build = {
+  appId, productName, copyright, win, mac, linux, nsis: { ...nsisSettings, oneClick: true },
+  files: ['electron/**/*', 'assets/**/*', 'package.json', 'LICENSE'],
+  extraResources: [
+    { from: 'runtime', to: 'runtime', filter: ['node.exe', 'node', 'NODE-LICENSE.txt'] },
+    { from: 'runtime/node_modules', to: 'runtime/node_modules' },
+  ],
+  afterPack: './verify-desktop-runtime.cjs',
+  directories: { output: path.join(root, 'release', process.platform + '-' + process.arch) },
+  electronVersion: pkg.devDependencies.electron, asar: true, npmRebuild: false,
+}
+if (process.env.AIDEN_DESKTOP_ELECTRON_ZIP) {
+  const zip = path.resolve(process.env.AIDEN_DESKTOP_ELECTRON_ZIP)
+  const expectedName = 'electron-v' + build.electronVersion + '-' + process.platform + '-' + process.arch + '.zip'
+  const checksums = require(path.join(root, 'node_modules/electron/checksums.json'))
+  const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(zip)).digest('hex')
+  if (path.basename(zip) !== expectedName || digest !== checksums[expectedName]) {
+    throw new Error('Electron distribution does not match the official platform checksum.')
   }
+  build.electronDist = zip
 }
-
-// ── Step 1: Full build (tsc + esbuild CLI + esbuild API) ─────
-// Uses npm run build which: tsc → dist/, then esbuild api/entry.ts
-// → dist-bundle/index.js and esbuild cli/aiden.ts → dist-bundle/cli.js
-console.log('\n═══ Step 1: Full build (tsc + esbuild bundles) ═══')
-run('npm run build', ROOT)
-console.log('  ✅ dist/ compiled and dist-bundle/ produced')
-
-// ── Step 1.6: Copy native modules ────────────────────────────
-console.log('\n═══ Step 1.6: Copy native modules ═══')
-run('node scripts/copy-native-modules.js', ROOT)
-console.log('  ✅ native-modules/ populated')
-
-// ── Step 2: Next.js standalone build ─────────────────────────
-console.log('\n═══ Step 2: Next.js dashboard (standalone) ═══')
-// Ensure dashboard dependencies are installed
-if (!fs.existsSync(path.join(DASH, 'node_modules'))) {
-  run('npm install', DASH)
+const appManifest = {
+  name: 'aiden-desktop', version: pkg.version, description: pkg.description, author: pkg.author,
+  license: pkg.license, packageManager: pkg.packageManager, main: 'electron/main.js', private: true, build,
 }
-run('npm run build', DASH)
-console.log('  ✅ .next/standalone built')
-
-// ── Step 3: Copy static assets into standalone dir ───────────
-// Next.js standalone server.js serves from relative paths:
-//   .next/static → served at /_next/static
-//   public       → served at /
-console.log('\n═══ Step 3: Copy static assets into standalone/ ═══')
-const standalone = path.join(NEXT, 'standalone')
-
-if (!fs.existsSync(standalone)) {
-  console.error('ERROR: .next/standalone/ not found — did next.config.js set output: "standalone"?')
-  process.exit(1)
-}
-
-// Copy .next/static → standalone/.next/static
-const staticSrc = path.join(NEXT, 'static')
-const staticDst = path.join(standalone, '.next', 'static')
-console.log(`  Copying .next/static → standalone/.next/static`)
-copyDir(staticSrc, staticDst)
-console.log('  ✅ static assets copied')
-
-// Copy public/ → standalone/public
-const publicSrc = path.join(DASH, 'public')
-const publicDst = path.join(standalone, 'public')
-if (fs.existsSync(publicSrc)) {
-  console.log(`  Copying public/ → standalone/public/`)
-  copyDir(publicSrc, publicDst)
-  console.log('  ✅ public/ copied')
-} else {
-  console.log('  (no public/ dir, skipping)')
-}
-
-// ── Step 3.5: Reset workspace/USER.md to blank template ──────
-// Ensures the developer's personal profile never ships in the installer.
-// Each user populates their own USER.md via onboarding or Settings → My Profile.
-console.log('\n═══ Step 3.5: Reset USER.md to blank template ═══')
-const userMdPath = path.join(ROOT, 'workspace', 'USER.md')
-const userMdTemplate = '# User Profile\nName: User\n'
-try {
-  fs.mkdirSync(path.dirname(userMdPath), { recursive: true })
-  fs.writeFileSync(userMdPath, userMdTemplate, 'utf8')
-  console.log('  ✅ workspace/USER.md reset to blank template')
-} catch (e) {
-  console.warn('  ⚠️  Could not reset USER.md:', e.message)
-}
-
-// ── Step 4: Point main at Electron entry ─────────────────────
-console.log('\n═══ Step 4: Set Electron entry point ═══')
-const pkgPath = path.join(ROOT, 'package.json')
-const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-const oldMain = pkg.main
-pkg.main = 'electron/main.js'
-fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
-console.log(`  main: "${oldMain}" → "electron/main.js"`)
-console.log('  ✅ package.json updated for Electron build')
-
-// ── Done ─────────────────────────────────────────────────────
-console.log('\n═══ Preparation complete ═══')
-console.log('  dist/            → compiled API server')
-console.log('  .next/standalone → self-contained Next.js server')
-console.log('\nReady for: electron-builder --win\n')
+fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify(appManifest, null, 2) + '\n')
+console.log(JSON.stringify({ stage, runtimeVersion: installed.version, bundledNode: process.versions.node }))
+run([require.resolve('electron-builder/cli.js'), flag, '--publish', 'never'], stage)

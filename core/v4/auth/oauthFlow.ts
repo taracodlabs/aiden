@@ -38,6 +38,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import { readTextBounded } from '../../../moat/secureFetch';
 
 // ── Public types ──────────────────────────────────────────────────────
 
@@ -60,11 +61,13 @@ export interface OAuthFlowResult {
 /** Tight subset of the global fetch API — easy to stub in tests. */
 export type FetchImpl = (
   input: string,
-  init:  { method: string; headers: Record<string, string>; body?: string },
+  init:  { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' },
 ) => Promise<{ status: number; text: () => Promise<string> }>;
 
 /** UI surface the flow uses to talk to the user. */
 export interface OAuthUserAgent {
+  signal?: AbortSignal;
+  onTokensAccepted?(): void;
   /** Transient authorization presentation; never includes an access token. */
   onAuthorization?(request: { url: string; userCode?: string; expiresAt: number }): void | Promise<void>;
   log(line: string):                    void;
@@ -236,7 +239,7 @@ export interface DeviceCodeFlowConfig {
   timeoutMs?:           number;
 }
 
-interface UsercodeReply  { user_code?: string; device_auth_id?: string; interval?: number | string }
+interface UsercodeReply  { user_code?: string; device_auth_id?: string; interval?: number | string; expires_in?: number | string }
 interface PollReply      { authorization_code?: string; code_verifier?: string }
 
 /**
@@ -269,11 +272,11 @@ export async function runDeviceCodeFlow(
   // ── Step 1: request the usercode ────────────────────────────────────
   const usercodeBody = JSON.stringify({ client_id: cfg.clientId });
   const usercode = await postWithTimeout(
-    usercodeEndpoint, usercodeBody, headers, fetchImpl, timeoutMs,
+    usercodeEndpoint, usercodeBody, headers, fetchImpl, timeoutMs, ua.signal,
   );
   if (usercode.status !== 200) {
     throw new Error(
-      `Device-code request failed: HTTP ${usercode.status} from ${usercodeEndpoint}: ${usercode.text.slice(0, 200)}`,
+      `Device-code request failed: HTTP ${usercode.status}`,
     );
   }
   const usercodeReply: UsercodeReply = parseJsonOrThrow(usercode.text, 'device-code');
@@ -284,6 +287,9 @@ export async function runDeviceCodeFlow(
   if (!userCode || !deviceAuthId) {
     throw new Error('Device-code response missing user_code or device_auth_id');
   }
+  const lifetime = Number(usercodeReply.expires_in);
+  const deadline = Date.now() + Math.min(maxWaitSec, Number.isFinite(lifetime) && lifetime > 0 ? lifetime : maxWaitSec) * 1000;
+  if (ua.onAuthorization) await ua.onAuthorization({ url: verifyUrl, userCode, expiresAt: deadline });
 
   // ── Step 2: brief the user ──────────────────────────────────────────
   ua.log('');
@@ -295,35 +301,40 @@ export async function runDeviceCodeFlow(
   ua.log('  2. Enter this code:');
   ua.log(`     ${userCode}`);
   ua.log('');
-  await ua.openBrowser(verifyUrl);
+  await ua.openBrowser(verifyUrl).catch(() => undefined);
   ua.log('Waiting for sign-in...');
   // First sleep is documentation-fairness — give the user a moment to
   // open the page before we start polling. Tests pin this `sleep` count.
-  await ua.sleep(pollSec * 1000);
+  await ua.sleep(Math.min(pollSec * 1000, Math.max(0, deadline - Date.now())));
 
   // ── Step 3: poll until success / fail / timeout ─────────────────────
   const pollBody = JSON.stringify({ device_auth_id: deviceAuthId, user_code: userCode });
-  const startMs  = Date.now();
-  const deadline = startMs + maxWaitSec * 1000;
+  let delayMs = pollSec * 1000;
 
   let pollResult: PollReply | null = null;
   // Strict-less-than: with `maxWaitSeconds: 0` the deadline is the start
   // instant, so we exit immediately without polling. Test 14 pins this.
   while (Date.now() < deadline) {
-    const r = await postWithTimeout(pollEndpoint, pollBody, headers, fetchImpl, timeoutMs);
+    const r = await postWithTimeout(pollEndpoint, pollBody, headers, fetchImpl, timeoutMs, ua.signal);
+    if (Date.now() >= deadline) break;
     if (r.status === 200) {
       pollResult = parseJsonOrThrow(r.text, 'device-code poll');
       if (pollResult.authorization_code) break;
       // Got 200 but no auth code — provider's still waiting; back off.
       pollResult = null;
-    } else if (r.status === 403 || r.status === 410 || r.status === 425 || r.status === 429) {
+    } else if (r.status === 403 || r.status === 404 || r.status === 410 || r.status === 425 || r.status === 429) {
+      let status: unknown;
+      try { status = JSON.parse(r.text)?.error; } catch { /* Some providers send an empty response. */ }
+      if (status === 'access_denied') throw new Error('Device-code authorization denied');
+      if (status === 'expired_token') throw new Error('Device-code login expired');
+      if (status === 'slow_down' || r.status === 429) delayMs += 5000;
       // Standard "still pending" / "slow down" responses. Keep polling.
     } else {
       throw new Error(
-        `Device-code poll failed: HTTP ${r.status} from ${pollEndpoint}: ${r.text.slice(0, 200)}`,
+        `Device-code poll failed: HTTP ${r.status}`,
       );
     }
-    await ua.sleep(pollSec * 1000);
+    await ua.sleep(Math.min(delayMs, Math.max(0, deadline - Date.now())));
   }
 
   if (!pollResult || !pollResult.authorization_code) {
@@ -347,6 +358,7 @@ export async function runDeviceCodeFlow(
     { Accept: CONTENT_TYPE_JSON, ...(cfg.extraHeaders ?? {}) },
     fetchImpl,
     timeoutMs,
+    ua.signal,
   );
 }
 
@@ -421,15 +433,16 @@ export async function tryTokenExchange(
   extraHeaders: Record<string, string>,
   fetchImpl:    FetchImpl,
   timeoutMs:    number,
+  signal?:      AbortSignal,
 ): Promise<OAuthFlowResult> {
   const headers = { 'Content-Type': contentType, ...extraHeaders };
   let lastDescription = '';
   for (const url of endpoints) {
-    const reply = await postWithTimeout(url, body, headers, fetchImpl, timeoutMs);
+    const reply = await postWithTimeout(url, body, headers, fetchImpl, timeoutMs, signal);
     if (reply.status === 200) {
       return parseTokens(reply.text);
     }
-    lastDescription = `${url} → HTTP ${reply.status}: ${reply.text.slice(0, 200)}`;
+    lastDescription = `HTTP ${reply.status}`;
   }
   throw new Error(`Token exchange failed: ${lastDescription || 'no endpoints attempted'}`);
 }
@@ -444,12 +457,16 @@ async function postWithTimeout(
   headers:    Record<string, string>,
   fetchImpl:  FetchImpl,
   timeoutMs:  number,
+  signal?:    AbortSignal,
 ): Promise<{ status: number; text: string }> {
   const ac    = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const resp = await fetchImpl(url, { method: 'POST', headers, body });
-    return { status: resp.status, text: await resp.text() };
+    signal?.throwIfAborted();
+    const resp = await fetchImpl(url, { method: 'POST', headers, body, signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal, redirect: 'manual' });
+    const text = resp instanceof Response ? await readTextBounded(resp, 256 * 1024) : await resp.text();
+    if (Buffer.byteLength(text) > 256 * 1024) throw new Error('Token response exceeds byte limit');
+    return { status: resp.status, text };
   } finally {
     clearTimeout(timer);
   }
@@ -466,7 +483,7 @@ function parseJsonOrThrow<T>(text: string, label: string): T {
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new Error(`${label} response is not JSON: ${text.slice(0, 200)}`);
+    throw new Error(`${label} response is not JSON`);
   }
 }
 
@@ -479,7 +496,7 @@ function parseTokens(text: string): OAuthFlowResult {
   const parsed = parseJsonOrThrow<Record<string, unknown>>(text, 'Token');
   const access = String(parsed.access_token ?? '').trim();
   if (!access) {
-    throw new Error(`Token response missing access_token: ${text.slice(0, 200)}`);
+    throw new Error('Token response missing access_token');
   }
   const refresh  = parsed.refresh_token ? String(parsed.refresh_token) : null;
   const expires  = Number(parsed.expires_in ?? 3600);

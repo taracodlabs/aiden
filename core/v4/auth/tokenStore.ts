@@ -88,6 +88,8 @@ interface OnDiskShape {
 }
 
 const FORMAT_VERSION = 1;
+import { desktopCredentialKey } from './desktopCredentialKeys';
+
 const ALGORITHM = 'aes-256-gcm';
 const SCRYPT_KEYLEN = 32;
 /**
@@ -107,7 +109,7 @@ const SCRYPT_SALT = Buffer.from('aiden-v4-tokenstore-salt-2026', 'utf8');
  * want to share a token store across machines (e.g. dev VM + host).
  */
 function deriveKey(): Buffer {
-  const override = process.env.AIDEN_TOKEN_KEY;
+  const override = desktopCredentialKey('token') ?? process.env.AIDEN_TOKEN_KEY;
   if (override && override.length > 0) {
     return scryptSync(override, SCRYPT_SALT, SCRYPT_KEYLEN);
   }

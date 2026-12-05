@@ -58,7 +58,7 @@ export interface LocalPromptToolsAdapterOptions {
   model: string;
   /** For error messages and logging. */
   providerName: string;
-  /** Per-request timeout. Default 120_000. */
+  /** Per-request timeout. Default 240_000. */
   timeoutMs?: number;
   connectionTimeoutMs?: number;
   firstByteTimeoutMs?: number;
@@ -77,10 +77,14 @@ interface OllamaChatRequest {
   model: string;
   messages: OllamaMessage[];
   stream: false;
+  truncate: false;
+  shift: false;
   options?: Record<string, unknown>;
 }
 
 interface OllamaChatResponse {
+  error?: string;
+  status?: number;
   message?: { role: string; content: string };
   done?: boolean;
   done_reason?: string;
@@ -96,9 +100,21 @@ interface OllamaChatResponse {
  */
 interface OllamaStreamChunk extends OllamaChatResponse {}
 
+const CONTEXT_LIMIT_ERROR = /input length exceeds the context length/i;
+
 const DEFAULT_BASE_URL = 'http://localhost:11434';
-const DEFAULT_TIMEOUT_MS = 120_000;
+// Ollama can load model weights before it sends response headers.
+const DEFAULT_TIMEOUT_MS = 240_000;
 const DEFAULT_MAX_RETRIES = 0;
+const MODEL_MEMORY_ERROR = /memory layout cannot be allocated|requires more system memory|out of memory|failed to allocate (?:CPU|CUDA) buffer/i;
+
+function modelMemoryError(provider: string, status?: number): ProviderError {
+  return new ProviderError(
+    'Ollama could not load the selected model because available RAM or GPU memory is insufficient. Select a smaller model or reduce the context size and retry.',
+    provider, status, undefined, false,
+  );
+}
+
 
 interface ActiveDispatch {
   response: Response;
@@ -170,7 +186,10 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
         }
         if (response.ok) {
           try {
-            const json = JSON.parse(rawText) as OllamaChatResponse;
+            const json = this.decodeFrame(rawText);
+            if (!json.done || !json.message) {
+              throw new ProviderError('Ollama response ended without a complete message', this.providerName);
+            }
             const output = this.parseResponse(json);
             accounting.success(output, byteLength(rawText));
             return output;
@@ -184,13 +203,14 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
           }
         }
         const status = response.status;
-        const retryable = status >= 500 || status === 429;
+        const memoryLimited = MODEL_MEMORY_ERROR.test(rawText);
+        const retryable = !memoryLimited && !CONTEXT_LIMIT_ERROR.test(rawText) && (status >= 500 || status === 429);
         // Phase v4.1.1-oauth-fix Phase 5: short message only. The raw
         // body flows via the .raw arg and composeMessage in errors.ts
         // appends a truncated summary into the final .message — this
         // file used to inline it, producing duplicated output in
         // `aiden doctor --providers` and anywhere else err.message is logged.
-        const err = new ProviderError(
+        const err = memoryLimited ? modelMemoryError(this.providerName, status) : new ProviderError(
           `Provider ${this.providerName} returned ${status}`,
           this.providerName,
           status,
@@ -320,12 +340,12 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
       }
       // Phase v4.1.1-oauth-fix Phase 5: composeMessage handles body
       // rendering centrally; inlining it here would duplicate.
-      const error = new ProviderError(
+      const error = MODEL_MEMORY_ERROR.test(rawText) ? modelMemoryError(this.providerName, status) : new ProviderError(
         `Provider ${this.providerName} returned ${status}`,
         this.providerName,
         status,
         rawText,
-        status >= 500,
+        !CONTEXT_LIMIT_ERROR.test(rawText) && status >= 500,
       );
       accounting.failure(error, { sent: true, responseBytes: byteLength(rawText) });
       throw error;
@@ -352,23 +372,22 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
     let promptEvalCount = 0;
     let evalCount = 0;
     let doneReason: string | undefined;
+    let terminal = false;
+    let eof = false;
 
     try {
-      while (true) {
+      while (!eof) {
         const { value, done } = await active.lifecycle.readChunk(reader);
-        if (done) break;
-        lineBuffer += decoder.decode(value, { stream: true });
+        eof = done;
+        lineBuffer += eof ? decoder.decode() : decoder.decode(value, { stream: true });
+        if (eof && lineBuffer.trim()) lineBuffer += '\n';
         let nl: number;
         while ((nl = lineBuffer.indexOf('\n')) !== -1) {
           const line = lineBuffer.slice(0, nl).trim();
           lineBuffer = lineBuffer.slice(nl + 1);
           if (!line) continue;
-          let chunk: OllamaStreamChunk;
-          try {
-            chunk = JSON.parse(line) as OllamaStreamChunk;
-          } catch {
-            continue;
-          }
+          if (terminal) throw new ProviderError('Unexpected frame after Ollama completion', this.providerName);
+          const chunk = this.decodeFrame(line);
           const piece = chunk.message?.content ?? '';
           if (piece) {
             fullContent += piece;
@@ -387,6 +406,7 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
             }
           }
           if (chunk.done) {
+            terminal = true;
             if (typeof chunk.prompt_eval_count === 'number') {
               promptEvalCount = chunk.prompt_eval_count;
             }
@@ -399,7 +419,12 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
           }
         }
       }
+      if (!terminal) throw new ProviderError('Ollama stream ended before a completion frame', this.providerName);
     } catch (err) {
+      if (err instanceof ProviderError) {
+        accounting.failure(err, { sent: true });
+        throw err;
+      }
       const classified = active.lifecycle.classify(err);
       if (classified instanceof Error &&
           (classified.name === 'AbortError' || classified.name === 'ProviderPhaseTimeoutError')) {
@@ -464,12 +489,32 @@ export class LocalPromptToolsAdapter implements ProviderAdapter {
     yield { type: 'done', output };
   }
 
+  private decodeFrame(text: string): OllamaChatResponse {
+    let frame: OllamaChatResponse;
+    try { frame = JSON.parse(text) as OllamaChatResponse; }
+    catch { throw new ProviderError('Malformed Ollama response frame', this.providerName); }
+    if (typeof frame?.error === 'string') {
+      if (MODEL_MEMORY_ERROR.test(frame.error)) throw modelMemoryError(this.providerName);
+      throw new ProviderError('Ollama inference failed', this.providerName,
+        typeof frame.status === 'number' ? frame.status : undefined, frame.error);
+    }
+    if (typeof frame?.done !== 'boolean' ||
+        (frame.message !== undefined && typeof frame.message?.content !== 'string') ||
+        (!frame.done && !frame.message)) {
+      throw new ProviderError('Malformed Ollama response frame', this.providerName);
+    }
+    return frame;
+  }
+
   private buildRequestBody(input: ProviderCallInput): OllamaChatRequest {
     const messages = this.translateMessages(input.messages, input.tools);
     const body: OllamaChatRequest = {
       model: this.model,
       messages,
       stream: false,
+      // Preserve the full prompt or let Ollama report a context-limit error.
+      truncate: false,
+      shift: false,
     };
     const options: Record<string, unknown> = {};
     if (input.maxTokens != null) options.num_predict = input.maxTokens;

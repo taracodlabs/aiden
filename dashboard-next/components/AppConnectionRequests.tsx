@@ -21,7 +21,7 @@ function ConnectionRequest({ request, changed }: { request: Pending; changed: (m
       const result = await aiden.checkAppConnection(request.connectionId)
       if (alive.current) {
         setError(null)
-        if (result.state === 'completed' && result.account) changed(`${result.account.label}: ${result.account.status === 'active' ? 'Connected' : result.account.status}. Review permissions in Apps.`)
+        if (result.state === 'completed' && result.account) changed(`${result.account.label}: ${result.account.status === 'active' ? 'Connected' : result.account.status}. Review permissions in Connections.`)
       }
     } catch {
       if (alive.current) {
@@ -53,7 +53,7 @@ function ConnectionRequest({ request, changed }: { request: Pending; changed: (m
   }
   return <article className="app-connection-request" aria-label={`Connect ${label}`}>
     <div><span className="eyebrow">Your permission is needed</span><h3><AppBrandIcon app={request.toolkitId} size={20} /> Connect {label}</h3></div>
-    <p>Review the account and requested permissions on the provider’s page. Only approve a request you started. Aiden will verify the result automatically.</p>
+    <p>Review the account and permissions on the provider’s page. Only approve a request you started. Return to this Aiden window after authorization to see the verified result.</p>
     {connection?.userCode && <p>Provider code: <strong>{connection.userCode}</strong></p>}
     <div className="onboarding-actions">
       {connection?.authorizationUrl && <a className="aiden-button aiden-button-primary" href={connection.authorizationUrl} target="_blank" rel="noopener noreferrer">Review permissions</a>}
@@ -65,10 +65,9 @@ function ConnectionRequest({ request, changed }: { request: Pending; changed: (m
 }
 
 /** Live authorization controls are not conversation messages or execution telemetry. */
-export function AppConnectionRequests({ onChanged, showConnect = false }: { onChanged?: () => void; showConnect?: boolean }) {
+export function AppConnectionRequests({ onChanged }: { onChanged?: () => void }) {
   const [requests, setRequests] = useState<Pending[]>([])
   const [message, setMessage] = useState<string | null>(null)
-  const [starting, setStarting] = useState(false)
   const active = useRef(true)
   const refreshing = useRef(false)
   const previousRequests = useRef<string[]>([])
@@ -105,18 +104,7 @@ export function AppConnectionRequests({ onChanged, showConnect = false }: { onCh
     return () => { active.current = false; clearInterval(timer); window.removeEventListener('aiden-app-connections-changed', wake) }
   }, [refresh])
   useEffect(() => { if (!message) return; const timer = setTimeout(() => setMessage(null), 15000); return () => clearTimeout(timer) }, [message])
-  const start = async (toolkitId: string) => {
-    if (starting) return
-    setStarting(true); setMessage(null)
-    try { await aiden.connectApp({ providerId: 'composio', toolkitId }); changed() }
-    catch { if (active.current) setMessage('Connection could not start. Open Apps → Connection setup to review the service configuration. No account was connected.') }
-    finally { if (active.current) setStarting(false) }
-  }
   return <div className="app-connection-requests">
-    {showConnect && <details><summary>Connect an app</summary><div className="onboarding-actions">
-      <button className="nav-btn" disabled={starting} onClick={() => void start('github')}>Connect GitHub</button>
-      <button className="nav-btn" disabled={starting} onClick={() => void start('gmail')}>Connect Gmail</button>
-    </div><p>You choose permissions in the provider’s browser page. Connection-service setup may be required in Apps.</p></details>}
     {message && <p role="status">{message}</p>}
     {requests.map(request => <ConnectionRequest key={request.connectionId} request={request} changed={changed} />)}
   </div>
