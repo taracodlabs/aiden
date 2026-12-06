@@ -200,13 +200,15 @@ jobs:
         run: |
           mkdir -p qualification
           npm pack --pack-destination qualification
-          archive=$(find qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          archive=$(find ./qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          test -f "$archive"
           npm install --prefix qualification/installed --no-audit --no-fund "$archive"
           node scripts/acceptance/installed-workbench.cjs qualification/installed/node_modules/aiden-runtime
       - name: Build unsigned desktop distribution
         shell: bash
         run: |
-          archive=$(find qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          archive=$(find ./qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          test -f "$archive"
           npm run dist -- "$archive" "${{ matrix.target }}"
       - name: Run Workbench with the packaged Node and SQLite
         run: node scripts/acceptance/packaged-runtime.cjs
