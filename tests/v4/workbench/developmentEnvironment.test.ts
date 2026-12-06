@@ -21,14 +21,14 @@ describe('bounded development prerequisite discovery', () => {
   it('does not turn SDK discovery into tested project compatibility or scan any project', async () => {
     const runner = vi.fn(async () => '8.0.414 [C:\\dotnet\\sdk]\r\n');
     const result = await inspectDevelopmentEnvironment({ pathEnv: 'C:\\tools', platform: 'win32',
-      exists: async file => file === path.join('C:\\tools', 'dotnet.exe'), runner });
+      exists: async file => file === path.win32.join('C:\\tools', 'dotnet.exe'), runner });
     expect(result.prerequisites[0]).toMatchObject({ installed: true, compatible: null, ready: false, tested: false });
     expect(result.prerequisites[0].detail).toContain('8.0.414');
     expect(runner).toHaveBeenCalledTimes(1);
   });
   it('keeps timeouts and missing tools unready without throwing or starting a runtime', async () => {
     const result = await inspectDevelopmentEnvironment({ pathEnv: 'C:\\tools', platform: 'win32',
-      exists: async file => file === path.join('C:\\tools', 'dotnet.exe'), runner: async () => { throw Error('timeout'); } });
+      exists: async file => file === path.win32.join('C:\\tools', 'dotnet.exe'), runner: async () => { throw Error('timeout'); } });
     expect(result.prerequisites[0].detail).toContain('timed out');
     expect(result.prerequisites.every(item => !item.ready && !item.tested)).toBe(true);
   });
