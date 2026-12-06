@@ -76,7 +76,7 @@ if (process.env.AIDEN_DESKTOP_ELECTRON_ZIP) {
 }
 const appManifest = {
   name: 'aiden-desktop', version: pkg.version, description: pkg.description, author: pkg.author,
-  license: pkg.license, packageManager: pkg.packageManager, main: 'electron/main.js', private: true, build,
+  license: pkg.license, homepage: pkg.homepage, packageManager: pkg.packageManager, main: 'electron/main.js', private: true, build,
 }
 fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify(appManifest, null, 2) + '\n')
 console.log(JSON.stringify({ stage, runtimeVersion: installed.version, bundledNode: process.versions.node }))
