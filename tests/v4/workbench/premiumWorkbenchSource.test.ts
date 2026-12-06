@@ -169,7 +169,7 @@ describe('premium Workbench source contracts', () => {
 
   it('uses an outcome-first home and editorial conversation surface', () => {
     expect(page).toContain('What should Aiden take care of?');
-    expect(page).toContain('Describe the outcome you want. Aiden will show the work, ask before sensitive actions, and preserve the evidence.');
+    expect(page).toContain('Describe the outcome you want to achieve.');
     expect(page).toContain('className="starter-workflows"');
     for (const workflow of ['Work on a codebase', 'Research and deliver', 'Use my browser', 'Work with my Apps']) {
       expect(product).toContain(workflow);
@@ -249,7 +249,7 @@ describe('premium Workbench source contracts', () => {
     expect(apps).toContain('The browser does not retain it.');
     expect(apps).not.toContain('Account label');
     expect(apps).not.toContain('accountLabels');
-    expect(apps).toContain('catalogApps(snapshot.toolkits, snapshot.accounts)');
+    expect(apps).toContain("catalogApps(snapshot.toolkits.filter(toolkit => ['github', 'gmail'].includes(toolkit.toolkitId)), snapshot.accounts)");
     expect(apps).toContain('`Connect ${card.label}`');
     expect(apps).toContain('`Set up ${card.label}`');
     expect(apps).toContain('aria-label="Search apps"');
@@ -271,7 +271,7 @@ describe('premium Workbench source contracts', () => {
     expect(models).toContain('aiden.setDefaultModel');
     expect(models).toContain('Current chat:');
     expect(models).toContain('Future default:');
-    expect(models).toContain('A running Job keeps the provider and model captured when it was admitted.');
+    expect(models).toContain('A running Job keeps the provider, model, and reasoning setting captured when it was admitted.');
     expect(models).not.toContain('PROVIDER_INFO');
     expect(models).not.toContain('localStorage');
   });

@@ -5,6 +5,11 @@ vi.mock('../../../core/webSearch', () => ({
   deepResearch: vi.fn(),
 }));
 
+vi.mock('../../../moat/secureFetch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../moat/secureFetch')>(),
+  secureWebFetch: vi.fn(),
+}));
+
 import { reliableWebSearch, deepResearch } from '../../../core/webSearch';
 import { webSearchTool } from '../../../tools/v4/web/webSearch';
 import { webFetchTool } from '../../../tools/v4/web/webFetch';
@@ -12,18 +17,21 @@ import { webPageTool } from '../../../tools/v4/web/webPage';
 import { deepResearchTool } from '../../../tools/v4/web/deepResearch';
 import { resolveAidenPaths } from '../../../core/v4/paths';
 import type { ToolContext } from '../../../core/v4/toolRegistry';
+import { secureWebFetch } from '../../../moat/secureFetch';
 
 const ctx: ToolContext = {
   cwd: process.cwd(),
   paths: resolveAidenPaths({ rootOverride: '/tmp/aiden-test-root' }),
 };
 
-const originalFetch = globalThis.fetch;
+const fetchFixture = vi.mocked(secureWebFetch);
 
-afterEach(() => {
-  globalThis.fetch = originalFetch;
-  vi.clearAllMocks();
+beforeEach(() => {
+  fetchFixture.mockReset();
+  fetchFixture.mockRejectedValue(new Error('No transport response configured for this test'));
 });
+
+afterEach(() => vi.clearAllMocks());
 
 describe('web tools', () => {
   it('1. web_search schema declares query as required', () => {
@@ -89,17 +97,17 @@ describe('web tools', () => {
   });
 
   it('4. fetch_url returns stripped HTML body and HTTP status', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      status: 200,
-      statusText: 'OK',
-      text: async () =>
-        '<html><script>bad()</script><body>Hello <b>World</b></body></html>',
-    }) as unknown as typeof fetch;
+    fetchFixture.mockResolvedValueOnce(new Response(
+      '<html><script>bad()</script><body>Hello <b>World</b></body></html>',
+      { status: 200, statusText: 'OK' },
+    ));
     const result = (await webFetchTool.execute(
       { url: 'https://example.com' },
       ctx,
     )) as { success: boolean; status: number; body: string };
     expect(result.success).toBe(true);
+    expect(fetchFixture).toHaveBeenCalledOnce();
+    expect(fetchFixture.mock.calls[0]?.[0]).toBe('https://example.com');
     expect(result.status).toBe(200);
     expect(result.body).not.toContain('<script>');
     expect(result.body).toContain('Hello');
@@ -107,9 +115,7 @@ describe('web tools', () => {
   });
 
   it('5. fetch_url returns error when fetch throws', async () => {
-    globalThis.fetch = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('ECONNREFUSED')) as unknown as typeof fetch;
+    fetchFixture.mockRejectedValueOnce(new Error('ECONNREFUSED'));
     const result = (await webFetchTool.execute(
       { url: 'https://example.com' },
       ctx,
@@ -125,18 +131,19 @@ describe('web tools', () => {
     };
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/no url/i);
+    expect(fetchFixture).not.toHaveBeenCalled();
   });
 
   it('7. fetch_page strips all tags and collapses whitespace', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      text: async () =>
-        '<html><head><style>x{}</style></head><body><h1>Title</h1>\n<p>Body  text.</p></body></html>',
-    }) as unknown as typeof fetch;
+    fetchFixture.mockResolvedValueOnce(new Response(
+      '<html><head><style>x{}</style></head><body><h1>Title</h1>\n<p>Body  text.</p></body></html>',
+    ));
     const result = (await webPageTool.execute(
       { url: 'https://example.com' },
       ctx,
     )) as { success: boolean; content: string };
     expect(result.success).toBe(true);
+    expect(fetchFixture).toHaveBeenCalledOnce();
     expect(result.content).toBe('Title Body text.');
   });
 

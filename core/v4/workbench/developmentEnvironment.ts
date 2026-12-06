@@ -22,13 +22,14 @@ export async function inspectDevelopmentEnvironment(options: {
   vswherePath?: string;
 } = {}): Promise<DevelopmentEnvironment> {
   const platform = options.platform ?? process.platform;
+  const pathForPlatform = platform === 'win32' ? path.win32 : path.posix;
   const runner = options.runner ?? run;
   const exists = options.exists ?? (async file => { try { return (await fs.stat(file)).isFile(); } catch { return false; } });
-  const directories = (options.pathEnv ?? process.env.PATH ?? '').split(platform === 'win32' ? ';' : ':')
-    .filter(dir => path.isAbsolute(dir));
+  const directories = (options.pathEnv ?? process.env.PATH ?? '').split(pathForPlatform.delimiter)
+    .filter(dir => pathForPlatform.isAbsolute(dir));
   const find = async (name: string, extension = platform === 'win32' ? '.exe' : '') => {
     for (const directory of directories) {
-      const file = path.join(directory, name + extension);
+      const file = pathForPlatform.join(directory, name + extension);
       if (await exists(file)) return file;
     }
     return null;
@@ -44,7 +45,7 @@ export async function inspectDevelopmentEnvironment(options: {
     if (await exists(vswhere)) {
       try {
         const candidate = (await runner(vswhere, ['-latest', '-products', '*', '-find', 'MSBuild\\Current\\Bin\\MSBuild.exe'])).trim().split(/\r?\n/)[0];
-        if (candidate && path.isAbsolute(candidate) && await exists(candidate)) msbuild = candidate;
+        if (candidate && pathForPlatform.isAbsolute(candidate) && await exists(candidate)) msbuild = candidate;
       } catch { /* Installed does not imply a successful discovery probe. */ }
     }
   }
@@ -55,7 +56,7 @@ export async function inspectDevelopmentEnvironment(options: {
   } catch { /* Timeout/failure remains unavailable. */ }
   const base = { configured: null, authenticated: null, compatible: null, ready: false, tested: false };
   const pythonPath = [python3, python].find(file => file && !/[\\/]WindowsApps[\\/]/i.test(file)) ?? null;
-  const npmScript = platform === 'win32' && node ? path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js') : null;
+  const npmScript = platform === 'win32' && node ? pathForPlatform.join(pathForPlatform.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js') : null;
   const probe = async (file: string | null, args: string[], pattern: RegExp) => {
     if (!file) return null;
     try { return (await runner(file, args)).trim().match(pattern)?.[1] ?? null; } catch { return null; }
@@ -63,7 +64,7 @@ export async function inspectDevelopmentEnvironment(options: {
   const [nodeVersion, pythonVersion, npmVersion] = await Promise.all([
     probe(node, ['--version'], /^v(\d+\.\d+\.\d+)$/),
     probe(pythonPath, ['--version'], /^Python (\d+\.\d+\.\d+)$/i),
-    platform === 'win32' ? (npm && node && path.dirname(npm) === path.dirname(node) && npmScript && await exists(npmScript)
+    platform === 'win32' ? (npm && node && pathForPlatform.dirname(npm) === pathForPlatform.dirname(node) && npmScript && await exists(npmScript)
       ? probe(node, [npmScript, '--version'], /^(\d+\.\d+\.\d+)$/) : null)
       : probe(npm, ['--version'], /^(\d+\.\d+\.\d+)$/),
   ]);
