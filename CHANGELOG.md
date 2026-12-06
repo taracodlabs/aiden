@@ -1,3 +1,9 @@
+## v4.22.0
+
+- The Windows npm runtime includes the refreshed Workbench, Chat and Work, Projects, Connections and persistent results.
+- The Windows npm package supports Node.js 20 and 22. Signed desktop packages and live hosted services have separate release tracks.
+- Preserved the published v4.21.3 security fixes and pinned the bundled `cross-spawn` to 7.1.1.
+
 ## v4.21.2 — 2026-09-13
 
 ### Setup, connections and terminal reliability

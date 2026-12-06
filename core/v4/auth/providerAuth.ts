@@ -38,12 +38,8 @@ import {
  * `OAuthUserAgent` in oauthFlow.ts but re-exported here so plugins
  * import a single module.
  */
-export interface OAuthUserAgent {
-  log(line: string): void;
-  openBrowser(url: string): Promise<void>;
-  prompt(question: string): Promise<string>;
-  sleep(ms: number): Promise<void>;
-}
+export type { OAuthUserAgent } from './oauthFlow';
+import type { OAuthUserAgent } from './oauthFlow';
 
 /**
  * Plugin-implemented contract. The plugin's `register(ctx)` calls
@@ -124,6 +120,8 @@ export class OAuthProviderRuntime {
   /** Run the provider's login flow and persist the result. */
   async login(ua: OAuthUserAgent): Promise<OAuthTokens> {
     const result = await this.provider.login(ua);
+    ua.signal?.throwIfAborted();
+    ua.onTokensAccepted?.();
     return await this.persist(result);
   }
 

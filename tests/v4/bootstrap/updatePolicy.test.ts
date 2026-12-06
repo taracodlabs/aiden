@@ -1,11 +1,12 @@
 import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createRequire } from 'node:module';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(__dirname, '../../..');
@@ -15,6 +16,28 @@ const servers: Server[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
+
+async function atRegistryDeadline(server: Server, registryUrl: string) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const requestArrived = once(server, 'request');
+    let settled = false;
+    const request = bootstrap.checkRegistry({
+      stateFile: stateFile(), installed: '4.19.0', env: {}, force: true,
+      registryUrl, timeoutMs: 30,
+    }).then((result: unknown) => {
+      settled = true;
+      return result;
+    });
+    await requestArrived;
+    await vi.advanceTimersByTimeAsync(29);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    return await request;
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 async function registry(body: unknown, delayMs = 0): Promise<string> {
   const server = createServer((_request, response) => {
@@ -77,13 +100,8 @@ describe('bootstrap update checks', () => {
     expect(offline).toMatchObject({ candidate: null, offline: true });
 
     const slowUrl = await registry({ 'dist-tags': { latest: '4.19.1' } }, 250);
-    const started = Date.now();
-    const timedOut = await bootstrap.checkRegistry({
-      stateFile: stateFile(), installed: '4.19.0', env: {}, force: true,
-      registryUrl: slowUrl, timeoutMs: 30,
-    });
+    const timedOut = await atRegistryDeadline(servers.at(-1)!, slowUrl);
     expect(timedOut).toMatchObject({ candidate: null, offline: true });
-    expect(Date.now() - started).toBeLessThan(200);
 
     const trickleServer = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -94,13 +112,8 @@ describe('bootstrap update checks', () => {
     await new Promise<void>((resolve) => trickleServer.listen(0, '127.0.0.1', resolve));
     const trickleAddress = trickleServer.address();
     if (!trickleAddress || typeof trickleAddress === 'string') throw new Error('missing trickle server address');
-    const trickleStarted = Date.now();
-    const trickled = await bootstrap.checkRegistry({
-      stateFile: stateFile(), installed: '4.19.0', env: {}, force: true,
-      registryUrl: `http://127.0.0.1:${trickleAddress.port}/aiden-runtime`, timeoutMs: 30,
-    });
+    const trickled = await atRegistryDeadline(trickleServer, 'http://127.0.0.1:' + trickleAddress.port + '/aiden-runtime');
     expect(trickled).toMatchObject({ candidate: null, offline: true });
-    expect(Date.now() - trickleStarted).toBeLessThan(200);
 
     const cachedFailureFile = stateFile();
     const firstFailure = await bootstrap.checkRegistry({

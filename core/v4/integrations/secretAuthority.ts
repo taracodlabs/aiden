@@ -14,6 +14,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { desktopCredentialKey } from '../auth/desktopCredentialKeys';
 import type { Db } from '../daemon/db/connection';
 
 export interface SecretBackendHealth {
@@ -65,7 +66,7 @@ function normalizeSegment(value: string, label: string): string {
 }
 
 function fallbackKey(): Buffer {
-  const override = process.env.AIDEN_SECRET_KEY;
+  const override = desktopCredentialKey('integration') ?? process.env.AIDEN_SECRET_KEY;
   const identity = override && override.length > 0
     ? override
     : `${os.hostname()}::${os.userInfo().username}::${process.platform}`;

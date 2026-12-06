@@ -17,18 +17,7 @@
 //   - Ignores messages from other bots (no bot loops)
 //   - Graceful degradation: missing token → disabled, no crash
 
-import {
-  Client,
-  GatewayIntentBits,
-  Events,
-  REST,
-  Routes,
-  SlashCommandBuilder,
-  TextChannel,
-  DMChannel,
-  type Interaction,
-  type Message,
-} from 'discord.js'
+import type { Client, Interaction, Message, TextChannel } from 'discord.js'
 import { gateway } from '../gateway'
 import type { ChannelAdapter } from './adapter'
 import type { DeliveryBinding, DeliveryCapabilities } from '../deliveryContext'
@@ -107,6 +96,7 @@ export class DiscordAdapter implements ChannelAdapter {
       return
     }
 
+    const { Client, GatewayIntentBits, Events } = await import('discord.js')
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
@@ -284,6 +274,7 @@ export class DiscordAdapter implements ChannelAdapter {
   private async deliverToChannel(channelId: string, text: string): Promise<boolean> {
     try {
       const ch = this.client?.channels.cache.get(channelId)
+      const { TextChannel, DMChannel } = await import('discord.js')
       if (ch && (ch instanceof TextChannel || ch instanceof DMChannel)) {
         // v4.12 DC.3 — chunk instead of truncate (was substring(0, 2000)); the
         // proactive gateway.deliver() / send() path inherits the fix too.
@@ -300,6 +291,7 @@ export class DiscordAdapter implements ChannelAdapter {
   }
 
   private async registerSlashCommands(appId: string): Promise<void> {
+    const { REST, Routes, SlashCommandBuilder } = await import('discord.js')
     const rest = new REST({ version: '10' }).setToken(this.token)
     const commands = [
       new SlashCommandBuilder()

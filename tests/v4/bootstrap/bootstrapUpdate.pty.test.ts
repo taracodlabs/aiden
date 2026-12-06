@@ -108,6 +108,10 @@ describe.skipIf(process.platform !== 'win32')('bootstrap update ConPTY', () => {
       cwd: root,
       env: {
         ...process.env,
+        // This fixture owns the registry and exercises the updater lifecycle.
+        AIDEN_BOOTSTRAP_SKIP_UPDATE: '0',
+        AIDEN_NO_UPDATE_CHECK: '0',
+        AIDEN_UPDATE_CHANNEL: 'stable',
         AIDEN_HOME: aidenHome,
         AIDEN_UPDATE_REGISTRY_URL: `http://127.0.0.1:${address.port}/aiden-runtime`,
         FIXTURE_PREFIX: prefix,

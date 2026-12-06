@@ -3,7 +3,9 @@
  * Licensed under AGPL-3.0. See LICENSE for details.
  */
 
+import { bindConversationExecution, readConversationExecution } from '../conversationExecution';
 import { createHash, randomUUID } from 'node:crypto';
+import { validateReasoningEffort, type ReasoningEffort } from '../../../providers/v4/reasoningSelection';
 import { statSync } from 'node:fs';
 
 import type { Db } from '../daemon/db/connection';
@@ -26,6 +28,9 @@ export function summarizeWorkbenchGoal(message: string, maxLength = 120): string
 }
 
 export interface WorkbenchModelBinding {
+  managedAccountId?: string;
+  managedPaymentId?: string;
+  reasoningEffort?: ReasoningEffort | null;
   provider: string;
   model: string;
   source: 'session' | 'default';
@@ -45,15 +50,19 @@ function normalizeModelBinding(value: unknown): WorkbenchModelBinding | null {
   return {
     provider,
     model,
+    ...(provider === 'aiden-managed' && typeof candidate.managedAccountId === 'string' ? { managedAccountId: candidate.managedAccountId } : {}),
+    ...(provider === 'aiden-managed' && typeof candidate.managedPaymentId === 'string' ? { managedPaymentId: candidate.managedPaymentId } : {}),
+    ...(candidate.reasoningEffort !== undefined ? { reasoningEffort: validateReasoningEffort(provider, model, candidate.reasoningEffort) } : {}),
     source: candidate.source === 'session' ? 'session' : 'default',
   };
 }
 
 function sameModel(
-  left: Pick<WorkbenchModelBinding, 'provider' | 'model'> | null,
-  right: Pick<WorkbenchModelBinding, 'provider' | 'model'> | null,
+  left: Pick<WorkbenchModelBinding, 'provider' | 'model' | 'reasoningEffort'> | null,
+  right: Pick<WorkbenchModelBinding, 'provider' | 'model' | 'reasoningEffort'> | null,
 ): boolean {
-  return left?.provider === right?.provider && left?.model === right?.model;
+  return left?.provider === right?.provider && left?.model === right?.model
+    && (left?.reasoningEffort ?? null) === (right?.reasoningEffort ?? null);
 }
 
 export function createWorkbenchJobCommands(options: {
@@ -71,7 +80,7 @@ export function createWorkbenchJobCommands(options: {
   /** Resolve the exact provider/model before admission. The returned binding
    * is copied into the immutable trigger event so later settings changes
    * cannot drift an already-admitted Job. */
-  resolveModelBinding?: (sessionId?: string) => { provider: string; model: string; source?: 'session' | 'default' } | null;
+  resolveModelBinding?: (sessionId?: string) => { provider: string; model: string; reasoningEffort?: ReasoningEffort | null; source?: 'session' | 'default' } | null;
   /** Confirm that an explicitly selected Retry binding is currently supported
    * and configured. Rejection happens before any trigger or Job is admitted. */
   validateModelBinding?: (binding: WorkbenchRetryModelOverride, sessionId: string) => void | Promise<void>;
@@ -89,11 +98,13 @@ export function createWorkbenchJobCommands(options: {
     idempotencyKey?: string;
     modelBinding?: WorkbenchModelBinding | null;
     browserCheck?: BrowserCheckContract;
+    executionMode?: 'chat' | 'work';
   }) => {
     const idempotencyKey = task.idempotencyKey?.trim() || nextId();
     const sessionId = task.sessionId?.trim() || `workbench:${idempotencyKey}`;
-    const fingerprint = createHash('sha256').update(task.browserCheck
-      ? JSON.stringify({ message: task.message, browserCheck: task.browserCheck }) : task.message).digest('hex');
+    const fingerprint = createHash('sha256').update(task.executionMode === 'chat'
+      ? JSON.stringify({ message: task.message, executionMode: 'chat', ...(task.modelBinding?.provider === 'aiden-managed' ? { managedRouteId: task.modelBinding.model, managedAccountId: task.modelBinding.managedAccountId, managedPaymentId: task.modelBinding.managedPaymentId } : {}) })
+      : task.browserCheck ? JSON.stringify({ message: task.message, browserCheck: task.browserCheck }) : task.message).digest('hex');
     const trigger = options.triggerBus.insert({
       source: 'manual', sourceKey: 'workbench-web', idempotencyKey,
       payload: {
@@ -112,10 +123,13 @@ export function createWorkbenchJobCommands(options: {
       workspaceId: options.workspacePath ?? null,
       triggerEventId: trigger.id,
     });
+    if (trigger.inserted && task.executionMode === 'chat') {
+      bindConversationExecution(options.jobEngine, admission.jobId, admission.attemptId, 'chat');
+    }
     if (task.browserCheck) {
       bindBrowserCheckContract(options.jobEngine, admission.jobId, admission.attemptId, task.browserCheck);
     }
-    options.db.prepare('UPDATE trigger_events SET payload_json = ? WHERE id = ?').run(JSON.stringify({
+    if (trigger.inserted) options.db.prepare('UPDATE trigger_events SET payload_json = ? WHERE id = ?').run(JSON.stringify({
       body: { prompt: task.message, source: 'workbench-web' },
       sessionId,
       durable_job: {
@@ -163,6 +177,9 @@ export function createWorkbenchJobCommands(options: {
       triggerEventId: trigger.id,
       producer: 'workbench',
     });
+    if (trigger.inserted && readConversationExecution(options.jobEngine, task.originalJobId) === 'chat') {
+      bindConversationExecution(options.jobEngine, admission.jobId, admission.attemptId, 'chat');
+    }
     const browserCheck = readBrowserCheckContract(options.jobEngine, task.originalJobId);
     if (browserCheck) bindBrowserCheckContract(options.jobEngine, admission.jobId, admission.attemptId, browserCheck);
     options.db.prepare('UPDATE trigger_events SET payload_json = ? WHERE id = ?').run(JSON.stringify({
@@ -272,8 +289,9 @@ export function createWorkbenchJobCommands(options: {
   };
   return {
     enqueue: {
-      enqueue(task: { message: string; sessionId?: string; idempotencyKey?: string; browserCheck?: unknown }) {
-        const modelBinding = selectedModelBinding(task.sessionId);
+      enqueue(task: { managedRouteId?: string; managedAccountId?: string; managedPaymentId?: string; message: string; sessionId?: string; idempotencyKey?: string; browserCheck?: unknown; executionMode?: 'chat' | 'work' }) {
+        if (task.executionMode === 'chat' && task.browserCheck !== undefined) throw new Error('Browser checks require Work');
+        const modelBinding = task.managedRouteId ? normalizeModelBinding({ provider: 'aiden-managed', model: task.managedRouteId, managedAccountId: task.managedAccountId, managedPaymentId: task.managedPaymentId }) : selectedModelBinding(task.sessionId);
         const browserCheck = task.browserCheck === undefined ? undefined : parseBrowserCheckContract(task.browserCheck);
         if (browserCheck && !task.idempotencyKey?.trim()) throw new Error('Browser check requires an explicit request identity');
         const accepted = enqueueTx({ ...task, browserCheck, modelBinding });
@@ -382,14 +400,14 @@ export function createWorkbenchJobCommands(options: {
             throw new Error('An explicit Retry requires both a provider and model.');
           }
           const selected = selectedModelBinding(originalJob.sessionId);
-          if (!sameModel(selected, { provider, model })) {
+          if (selected?.provider !== provider || selected.model !== model) {
             throw new Error('The requested Retry provider/model is not the current explicit Workbench selection.');
           }
           if (!options.validateModelBinding) {
             throw new Error('Explicit Retry model validation is unavailable.');
           }
           await options.validateModelBinding({ provider, model }, originalJob.sessionId);
-          modelBinding = { provider, model, source: selected!.source };
+          modelBinding = selected;
         }
         const conversationAnchorTriggerEventId = conversationAnchorForRetry(originalJob, prompt);
         const stableKey = idempotencyKey?.trim() || originalJob.id;

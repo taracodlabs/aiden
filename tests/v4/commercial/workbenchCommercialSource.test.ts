@@ -26,11 +26,15 @@ describe('Workbench commercial access source contract', () => {
     expect(client).not.toMatch(/localhost:4200\/api\/commercial/u);
   });
 
-  it('presents the runtime-only Free and Pro Beta offer without stale checkout claims', () => {
+  it('describes the approved Free and capped paid plans without stale checkout claims', () => {
     expect(modal).toContain('Aiden Free');
     expect(modal).toContain('Aiden Pro Beta');
     expect(modal).toContain('$19 USD');
-    expect(modal).toContain('up to two active devices');
+    expect(modal).toContain('Core local Aiden remains available without an account or payment.');
+    expect(modal).toContain('Capped Managed inference allowance when available.');
+    expect(modal).toContain('Pro Plus');
+    expect(modal).toContain('$29 USD');
+    expect(modal).toContain('Higher capped Managed inference allowance when available.');
     expect(modal).toContain('Manage subscription &amp; devices');
     expect(modal).toContain('Refresh access');
     expect(modal).not.toMatch(/stripe|annual|YOUR_/iu);

@@ -1,4 +1,4 @@
-<img width="1672" height="941" alt="AIDEN BOOTUP LOGO" src="https://github.com/user-attachments/assets/c0809009-73e2-4d58-9292-12fbd0324952" />
+<img width="160" alt="Aiden logo" src="https://raw.githubusercontent.com/taracodlabs/aiden/v4.22.0/dashboard-next/public/brand/aiden-logo.png" />
 
 ```text
 █████╗  ██╗██████╗ ███████╗███╗   ██╗
@@ -12,7 +12,7 @@ Autonomous Work Engine — plans, acts, recovers, and proves the result
 
 Bundled Skills · durable tools · multiple providers · connected channels · AGPL-3.0
 
-Windows · Linux · WSL · macOS (API Mode)
+Windows x64 npm release · Node.js 20 and 22
 ```
 
 <div align="center">
@@ -25,7 +25,7 @@ Give Aiden a goal. It can work across your files, terminal, browser, supported a
 
 *Bundled Skills · durable tools · multiple providers · connected channels · AGPL-3.0*
 
-**Windows · Linux · WSL · macOS API mode**
+**Windows x64 npm release · Node.js 20 and 22**
 
 <br>
 
@@ -63,9 +63,6 @@ Give Aiden a goal. It can work across your files, terminal, browser, supported a
 
 <!-- Platforms -->
 ![Windows](https://img.shields.io/badge/Windows-11-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Linux](https://img.shields.io/badge/Linux-supported-FCC624?style=flat-square&logo=linux&logoColor=black)
-![WSL](https://img.shields.io/badge/WSL-2-4D4D4D?style=flat-square&logo=linux&logoColor=white)
-![macOS](https://img.shields.io/badge/macOS-API_mode-000000?style=flat-square&logo=apple&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-7-5391FE?style=flat-square&logo=powershell&logoColor=white)
 
 <!-- Core infrastructure -->
@@ -104,7 +101,7 @@ Give Aiden a goal. It can work across your files, terminal, browser, supported a
 ![Built solo](https://img.shields.io/badge/Built-solo-B8A893?style=flat-square)
 ![By Taracod](https://img.shields.io/badge/By-Taracod-FF6B35?style=flat-square)
 ![Taracod](https://img.shields.io/badge/Brand-Taracod-FFB088?style=flat-square)
-![Stable](https://img.shields.io/badge/Stable-v4.21.2-4ADE80?style=flat-square)
+![Stable](https://img.shields.io/badge/Stable-v4.22.0-4ADE80?style=flat-square)
 
 </details>
 
@@ -190,7 +187,7 @@ Aiden does not treat a successful command or a model saying “done” as proof.
 - **Stay in control.** Risk-tiered approvals, trust levels, budgets, interruption, scoped permissions, leases, and generation fencing keep consequential actions visible.
 - **See what happened.** Jobs, Attempts, Effects, Evidence, tests, artifacts, diagnostics, Verification, Verdicts, and Proof make the work inspectable.
 - **Use the models you prefer.** Choose among multiple providers, subscription-backed sign-in where supported, custom endpoints, or Ollama.
-- **Run it across your setup.** Aiden supports Windows, Linux, WSL, and macOS API mode.
+- **Use the npm runtime on Windows x64.** This release qualifies the Windows npm installation on Node.js 20 and 22.
 
 ### What you can use it for
 
@@ -224,11 +221,13 @@ Research this topic, compare the strongest findings, and save a structured Markd
 > [!IMPORTANT]
 > **Release channels**
 >
-> - **Stable:** `v4.21.2` through npm `latest`
-> - **Release notes:** [v4.21.2](RELEASE-NOTES-v4.21.2.md)
+> - **Stable:** `v4.22.0` through npm `latest`
+> - **Release notes:** [v4.22.0](https://github.com/taracodlabs/aiden/releases/tag/v4.22.0)
 > - **Archived RC:** [`v4.19.0-rc.1`](https://github.com/taracodlabs/aiden/releases/tag/v4.19.0-rc.1)
 
-### Stable — v4.21.2
+### Stable — v4.22.0
+
+This npm release covers Windows x64 on Node.js 20 and 22. It retains the security fixes from [v4.21.3](https://github.com/taracodlabs/aiden/security/advisories/GHSA-gr4q-897j-4hcm). Desktop installers, native Linux and macOS distribution, and Aiden Cloud have separate release tracks.
 
 ```bash
 npm install -g aiden-runtime
@@ -246,7 +245,7 @@ That’s it. The first launch opens Aiden’s current setup flow, checks the sel
 Stable channel:
 
 ```text
-npm latest → 4.21.2
+npm latest → 4.22.0
 ```
 
 Without permanent installation:
@@ -266,7 +265,7 @@ aiden --version
 Expected output:
 
 ```text
-4.21.2
+4.22.0
 ```
 
 Both public commands, `aiden` and `aiden-runtime`, start the same standalone
@@ -295,6 +294,12 @@ Drop a file in `~/Documents/inbox/anything.txt` and Aiden acts on it. The agent 
 https://github.com/user-attachments/assets/7a66bc19-8b17-4b01-be85-3aa5945a1b3b
 
 <br>
+
+## What's new in v4.22.0
+
+- The Workbench puts Chat, Work, Projects, history, and activity in one workspace. Reopen completed results and artifacts from their project.
+- Connections brings supported app, model and MCP setup into the Workbench. Provider features depend on your account and its permissions.
+- The bundled Windows command-launch dependency is pinned to `cross-spawn` 7.1.1.
 
 ## What's new in v4.21.2
 
@@ -572,7 +577,9 @@ https://github.com/user-attachments/assets/323c9aa7-959a-425a-a5b3-4bae2b1a14bc
 
 ## Install, update, and first run
 
-### Linux / WSL / macOS
+### Linux, WSL and macOS development reference
+
+Native platform qualification is tracked separately for this release.
 
 ```bash
 npm install -g aiden-runtime
@@ -613,7 +620,7 @@ When an update is available, choose Update, Later, or Skip. You can also use:
 aiden update --check
 aiden update
 aiden update --yes
-aiden update --version 4.21.2
+aiden update --version 4.21.3
 ```
 
 The default channel is npm `latest`. Set `AIDEN_UPDATE_CHANNEL=beta` to follow

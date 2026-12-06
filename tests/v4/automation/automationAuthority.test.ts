@@ -51,6 +51,19 @@ describe('reliable automation authority', () => {
     });
   }
 
+
+  it('persists the authorized Managed route and owner binding in the exact scheduled revision', () => {
+    const authority = createAutomationAuthority({ db });
+    const base = createScheduledAutomation().revision.spec;
+    const request = { ...base, name: 'Owned Managed TEST schedule', createdBy: 'test-user',
+      commercialContext: 'managed-test', capabilities: [], budget: { modelCalls: 1 },
+      policies: { ...base.policies, retry: { maxAttempts: 1 } },
+      managedTest: { routeId: 'test-fast', accountId: 'account_fixture' } };
+    const saved = authority.create(request);
+    expect(authority.getRevision(saved.revision.id)?.spec.managedTest).toEqual(request.managedTest);
+    expect(() => authority.create({ ...request, budget: { modelCalls: 2 } })).toThrow(/exactly one/);
+  });
+
   it('persists immutable revisions and retains historical timezone truth', () => {
     const created = createScheduledAutomation();
     const authority = createAutomationAuthority({ db });

@@ -93,6 +93,25 @@ describe('automation schedule authority', () => {
       .toEqual({ enabled: 0, next_fire_at: null });
   });
 
+  it('reports an expired one-shot once without dispatching work', () => {
+    const due = '2026-08-21T12:00:00.000Z';
+    const dueMs = Date.parse(due);
+    createAutomationAuthority({ db }).create({
+      name: 'Expired once', action: { kind: 'prompt', prompt: 'Run once' },
+      trigger: { kind: 'schedule', expression: `oneshot:${due}`, timezone: 'UTC' },
+      policies: { misfire: { kind: 'run_once', maxAgeMs: 60_000 }, overlap: 'skip', retry: { maxAttempts: 1 } },
+      capabilities: [], credentialRefs: [], createdBy: 'test', now: dueMs - 1,
+    });
+    const expired: Array<{ scheduledFor: string; latenessMs: number }> = [];
+    const scheduler = createAutomationScheduler({
+      db, triggerBus: createTriggerBus({ db }), onExpiredOneShot: (event) => expired.push(event),
+    });
+    expect(scheduler.scanDue(dueMs + 67_553)).toMatchObject({ scanned: 1, emitted: 0 });
+    expect(scheduler.scanDue(dueMs + 70_000)).toMatchObject({ scanned: 0, emitted: 0 });
+    expect(expired).toMatchObject([{ scheduledFor: due, latenessMs: 67_553 }]);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM trigger_events').get()).toEqual({ count: 0 });
+  });
+
   it('rolls back trigger emission when next-fire persistence fails, then emits once on recovery', () => {
     const due = '2026-08-21T12:00:00.000Z';
     createAutomationAuthority({ db }).create({

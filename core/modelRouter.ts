@@ -10,7 +10,7 @@
 
 import fs from 'fs'
 import path from 'path'
-import { execSync } from 'child_process'
+import { fetchModels } from './v4/providers/modelFetch'
 import { detectHardware } from './hardwareDetector'
 
 export type TaskType = 'chat' | 'code' | 'vision' | 'reasoning' | 'embedding'
@@ -42,7 +42,6 @@ export class ModelRouter {
   constructor() {
     this.hardware = detectHardware()
     this.models   = this.buildRegistry()
-    this.syncWithOllama()
   }
 
   private buildRegistry(): ModelInfo[] {
@@ -67,25 +66,20 @@ export class ModelRouter {
     ]
   }
 
-  syncWithOllama(): void {
-    try {
-      // stdio:'pipe' suppresses the Windows "not recognized" error from leaking to stderr
-      const output = execSync('ollama list', { timeout: 5000, stdio: 'pipe' }).toString()
-      const installedNames = output.split('\n')
-        .slice(1)
-        .map(l => l.trim().split(/\s+/)[0])
-        .filter(Boolean)
-      this.models = this.models.map(m => ({
-        ...m,
-        installed: installedNames.some(inst =>
-          inst.toLowerCase().includes(m.name.split(':')[0].toLowerCase())
-        ),
-      }))
-    } catch {
-      // Ollama not installed or not on PATH — log once and continue
-      console.log('[providers] Ollama not detected — skipping local model support')
-      this.models = this.models.map(m => ({ ...m, installed: false }))
-    }
+  async syncWithOllama(fetchImpl: typeof fetch = fetch): Promise<'available' | 'no_models' | 'unavailable'> {
+    const inventory = await fetchModels({
+      providerId: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      timeoutMs: 1000,
+      fetchImpl: (url, init) => fetchImpl(url, { ...init, redirect: 'error' }),
+    });
+    const installed = new Set(inventory.models.map(model => model.id.toLowerCase()));
+    this.models = this.models.map(model => ({
+      ...model,
+      installed: installed.has(model.ollamaTag.toLowerCase()),
+    }));
+    if (inventory.source !== 'live') return 'unavailable';
+    return installed.size ? 'available' : 'no_models';
   }
 
   recommendModel(taskType: TaskType): string {

@@ -212,13 +212,11 @@ describe('FallbackAdapter — A6.4 between-slot signal check (v4.11 Slice 3)', (
     const adapt0: ProviderAdapter = {
       apiMode:    'chat_completions',
       call:       async () => okOutput,
-      callStream: async function* () {
+      callStream: async function* (): AsyncGenerator<StreamEvent, void, void> {
         // Throw rate-limit BEFORE yielding. Then abort fires before
         // the next iteration starts.
         ctrl.abort();
         throw new Error('Provider a rate limited');
-        // eslint-disable-next-line no-unreachable
-        yield { type: 'done', output: okOutput };
       },
     };
     const adapt1Stream = vi.fn(async function* (): AsyncGenerator<StreamEvent, void, void> {

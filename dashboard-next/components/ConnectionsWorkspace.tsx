@@ -13,10 +13,10 @@ const categories: Array<{ id: ProductFeature['category']; label: string; icon: P
   { id: 'developer', label: 'Developer', icon: 'branch' },
 ]
 
-export function ConnectionsWorkspace({ onNavigate }: { onNavigate: (destination: WorkbenchDestination) => void }) {
+export function ConnectionsWorkspace({ onNavigate, excludeApps = false }: { onNavigate: (destination: WorkbenchDestination) => void; excludeApps?: boolean }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<ProductFeature['category']>()
-  const features = searchProductFeatures(query, category)
+  const features = searchProductFeatures(query, category).filter(feature => !excludeApps || feature.category !== 'apps')
   return <section className="workspace-surface connections-workspace" aria-labelledby="connections-heading">
     <header><span className="settings-section-label">Your Aiden workspace</span><h1 id="connections-heading">Connections & capabilities</h1>
       <p>Find what Aiden can use and where to set it up. Opening setup does not grant permissions or start a task.</p></header>
@@ -24,7 +24,7 @@ export function ConnectionsWorkspace({ onNavigate }: { onNavigate: (destination:
       <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search apps, Telegram, MCP, skills…" /></label>
     <div className="connections-filters" role="group" aria-label="Connection categories">
       <button type="button" aria-pressed={!category} onClick={() => setCategory(undefined)}>All</button>
-      {categories.map(item => <button key={item.id} type="button" aria-pressed={category === item.id} onClick={() => setCategory(item.id)}><ProductIcon name={item.icon} size={16} />{item.label}</button>)}
+      {categories.filter(item => !excludeApps || item.id !== 'apps').map(item => <button key={item.id} type="button" aria-pressed={category === item.id} onClick={() => setCategory(item.id)}><ProductIcon name={item.icon} size={16} />{item.label}</button>)}
     </div>
     <p className="connections-result-count" role="status">{features.length} {features.length === 1 ? 'capability' : 'capabilities'} · Live connection status is shown inside each setup page.</p>
     <div className="connections-grid">

@@ -17,6 +17,7 @@ import { runCronSubcommand } from '../../../cli/v4/commands/cron';
 import {
   __resetForTests as cmReset,
   setCronPathsForTests,
+  setRunActionForTests,
   loadJobs,
 } from '../../../core/v4/cron/cronManager';
 
@@ -222,4 +223,20 @@ describe('runCronSubcommand — unknown action', () => {
     expect(code).toBe(2);
     expect(e.lines.join('')).toMatch(/add.*list.*show.*remove/);
   });
+});
+
+it('reports read-only status and reopens the recorded manual fire from the active home', async () => {
+  const result = out(), errors = out();
+  const opts = { writeOut: result.write, writeErr: errors.write };
+  expect(await runCronSubcommand('status', [], {}, opts)).toBe(0);
+  expect(result.lines.join('')).toContain('schema version');
+  expect(await runCronSubcommand('add', [], { label: 'owned-test', schedule: 'every 1m', command: 'echo benign' }, opts)).toBe(0);
+  setRunActionForTests(async () => ({ output: 'owned fixture output' }));
+  expect(await runCronSubcommand('run', ['owned-test'], {}, opts)).toBe(0);
+  expect(result.lines.join('')).toContain('lastResult=ok');
+  expect(await runCronSubcommand('logs', ['owned-test'], {}, opts)).toBe(0);
+  expect(result.lines.join('')).toContain('owned fixture output');
+  expect(await runCronSubcommand('disable', ['owned-test'], {}, opts)).toBe(0);
+  expect(await runCronSubcommand('run', ['owned-test'], {}, opts)).toBe(1);
+  expect(errors.lines.join('')).toContain('no completed fire was recorded');
 });

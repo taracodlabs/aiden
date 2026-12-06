@@ -58,6 +58,26 @@ export interface ModelEntry {
 }
 
 export const MODEL_CATALOG: ModelEntry[] = [
+  // First-party API catalogue revision 2026-12-05. Account visibility is
+  // checked separately. Current user selections and defaults remain stable.
+  ...[
+    ['gpt-6.2-astra', 'GPT-6.2 Astra', 'flagship'],
+    ['gpt-6.2-sol', 'GPT-6.2 Sol', 'standard'],
+    ['gpt-6.1-terra', 'GPT-6.1 Terra', 'standard'],
+    ['gpt-6-luna', 'GPT-6 Luna', 'small'],
+  ].map(([id, displayName, tier]): ModelEntry => ({
+    id, displayName, tier: tier as ModelEntry['tier'], providerId: 'openai', contextLength: 1_050_000,
+    maxOutputTokens: 128_000, supportsToolCalling: true, supportsVision: true, supportsReasoning: true, isDefault: false,
+  })),
+  ...[
+    ['claude-fable-5-2', 'Claude Fable 5.2', 'flagship'],
+    ['claude-opus-5-5', 'Claude Opus 5.5', 'flagship'],
+    ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'standard'],
+    ['claude-haiku-5-5', 'Claude Haiku 5.5', 'small'],
+  ].map(([id, displayName, tier]): ModelEntry => ({
+    id, displayName, tier: tier as ModelEntry['tier'], providerId: 'anthropic', contextLength: 1_000_000,
+    maxOutputTokens: 128_000, supportsToolCalling: true, supportsVision: true, supportsReasoning: true, isDefault: false,
+  })),
   // ─── chatgpt-plus (Phase 18 OAuth) ───────────────────────────────────────
   // Phase 21 #6: model IDs sourced from a live probe of
   // chatgpt.com/backend-api/codex/models (Apr 2026). The Codex OAuth

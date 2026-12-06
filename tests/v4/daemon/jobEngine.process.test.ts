@@ -4,31 +4,49 @@
  */
 
 import { fork, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { build } from 'esbuild';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { runMigrations } from '../../../core/v4/daemon/db/migrations';
 import { createJobEngine } from '../../../core/v4/daemon/jobEngine';
 
 type WorkerMessage = { type: string; result?: Record<string, unknown>; error?: string };
 
-const fixture = resolve(__dirname, '../harness/jobEngineProcessFixture.ts');
+const fixtureSource = resolve(__dirname, '../harness/jobEngineProcessFixture.ts');
+const dependencies = resolve(__dirname, '../../../node_modules');
+let fixtureDirectory: string;
+let fixture: string;
+let schemaTemplate: string;
 let directory: string;
 let dbPath: string;
 let children: ChildProcess[];
 const closedChildren = new WeakSet<ChildProcess>();
+const trace = (stage: string, extra = {}) => {
+  if (process.env.AIDEN_TEST_PROCESS_TRACE === '1') {
+    console.log(JSON.stringify({ processFixture: stage, epochMs: Date.now(), ...extra }));
+  }
+};
 
 function startWorker(payload: Record<string, unknown>): ChildProcess {
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  trace('spawn.request', { action: payload.action });
   const child = fork(fixture, [dbPath, encoded], {
-    execArgv: ['-r', 'ts-node/register/transpile-only'],
+    execArgv: [],
+    env: { ...process.env, NODE_PATH: [dependencies, process.env.NODE_PATH].filter(Boolean).join(delimiter) },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
-  child.once('close', () => closedChildren.add(child));
+  child.on('message', (value: WorkerMessage) => trace('ipc.' + value.type, { pid: child.pid }));
+  child.once('spawn', () => trace('spawn.ready', { pid: child.pid }));
+  child.once('exit', (code, signal) => trace('exit', { pid: child.pid, code, signal }));
+  child.once('close', () => {
+    closedChildren.add(child);
+    trace('close', { pid: child.pid });
+  });
   children.push(child);
   return child;
 }
@@ -58,6 +76,7 @@ function message(child: ChildProcess, type: string): Promise<WorkerMessage> {
       child.off('exit', onExit);
       child.stderr?.off('data', onStderr);
     };
+    trace('ipc.wait', { type, pid: child.pid });
     child.on('message', onMessage);
     child.on('exit', onExit);
   });
@@ -80,7 +99,6 @@ function waitForExit(child: ChildProcess): Promise<void> {
 
 function seed(): { jobId: string; attemptId: string } {
   const db = new Database(dbPath);
-  runMigrations(db);
   const now = Date.now();
   db.prepare(
     `INSERT INTO daemon_instances
@@ -98,12 +116,48 @@ function seed(): { jobId: string; attemptId: string } {
     goal: 'Exercise process-level lease arbitration',
   });
   db.close();
+  trace('db.admitted');
   return admitted;
 }
 
+beforeAll(async () => {
+  // Compile once so each new process exercises SQLite and IPC without paying for TypeScript transpilation.
+  fixtureDirectory = mkdtempSync(join(tmpdir(), 'aiden-job-process-fixture-'));
+  fixture = join(fixtureDirectory, 'worker.cjs');
+  // Each test gets a pristine database. Migration coverage lives in the migration suites.
+  schemaTemplate = join(fixtureDirectory, 'schema.db');
+  // Build the schema with native SQLite without committing every migration to disk.
+  // The serialized database is copied to disk before any Job or subprocess starts.
+  const schema = new Database(':memory:');
+  try {
+    trace('db.migration.start');
+    runMigrations(schema);
+    writeFileSync(schemaTemplate, schema.serialize());
+    trace('db.migration.done');
+  } finally {
+    schema.close();
+  }
+  await build({
+    entryPoints: [fixtureSource],
+    outfile: fixture,
+    bundle: true,
+    platform: 'node',
+    target: 'node20',
+    format: 'cjs',
+    packages: 'external',
+  });
+});
+
+afterAll(() => {
+  if (fixtureDirectory) rmSync(fixtureDirectory, { recursive: true, force: true });
+});
+
 beforeEach(() => {
+  trace('test.start');
   directory = mkdtempSync(join(tmpdir(), 'aiden-job-process-'));
   dbPath = join(directory, 'daemon.db');
+  copyFileSync(schemaTemplate, dbPath);
+  trace('db.template.copied');
   children = [];
 });
 
@@ -113,6 +167,7 @@ afterEach(async () => {
   }
   await Promise.all(children.map(waitForExit));
   rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  trace('cleanup.done');
 });
 
 describe('Job engine process arbitration', () => {

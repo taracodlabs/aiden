@@ -18,6 +18,35 @@ afterEach(() => {
 });
 
 describe('Workbench mediated files', () => {
+  it('recovers an uploaded attachment by its durable identity after a process-style reopen', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-upload-reopen-'));
+    roots.push(root);
+    const first = createWorkbenchFileBridge({ root });
+    const uploaded = first.saveAttachment({ name: 'owned.txt', bytes: Buffer.from('Owned pending task file') });
+    const reopened = createWorkbenchFileBridge({ root });
+    expect(reopened.resolveAttachments([uploaded.id])).toEqual([uploaded]);
+    expect(fs.readFileSync(reopened.resolveAttachments([uploaded.id])[0].path, 'utf8')).toBe('Owned pending task file');
+  });
+  it('rejects changed bytes, missing files, foreign roots and forged manifest paths on recovery', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-upload-integrity-'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-upload-foreign-'));
+    roots.push(root, other);
+    const bridge = createWorkbenchFileBridge({ root });
+    const uploaded = bridge.saveAttachment({ name: 'owned.txt', bytes: Buffer.from('original') });
+    expect(() => createWorkbenchFileBridge({ root: other }).resolveAttachments([uploaded.id])).toThrow();
+    expect(() => createWorkbenchFileBridge({ root, artifactCwd: other }).resolveAttachments([uploaded.id])).toThrow();
+    fs.writeFileSync(uploaded.path, 'modified');
+    expect(() => createWorkbenchFileBridge({ root }).resolveAttachments([uploaded.id])).toThrow();
+    fs.unlinkSync(uploaded.path);
+    expect(() => bridge.resolveAttachments([uploaded.id])).toThrow();
+    const second = bridge.saveAttachment({ name: 'second.txt', bytes: Buffer.from('owned') });
+    const manifest = path.join(root, 'attachments', `${second.id}.json`);
+    const record = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    fs.writeFileSync(manifest, JSON.stringify({ ...record, file: '../outside.txt' }));
+    expect(() => createWorkbenchFileBridge({ root }).resolveAttachments([second.id])).toThrow();
+    expect(() => bridge.resolveAttachments(['../../outside'])).toThrow();
+  });
+
   it('stores an attachment under the owned root and resolves only its opaque identity', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-workbench-file-'));
     roots.push(root);
@@ -64,6 +93,29 @@ describe('Workbench mediated files', () => {
     expect(content?.bytes.toString('utf8')).toContain('<circle');
     expect(content?.bytes.toString('utf8')).not.toMatch(/script|onload/i);
     expect(bridge.readArtifact('C:\\Windows\\win.ini')).toBeNull();
+  });
+
+  it('requires the owning Job workspace before listing or serving archived bytes', () => {
+    const first = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-artifact-owner-'));
+    const second = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-artifact-other-'));
+    roots.push(first, second);
+    const owned = { id: 'artifact_owned', path: 'archived.txt', kind: 'file' as const,
+      tool: 'file_write', action: 'create' as const, runId: 9, taskId: 'job_in_first',
+      sessionId: 'session_in_first', createdAt: 1, bytes: 5, preview: null };
+    const unbound = { ...owned, id: 'artifact_legacy', taskId: null };
+    const store = {
+      get: (id: string) => [owned, unbound].find(item => item.id === id) ?? null,
+      listRecent: () => [owned, unbound],
+      readContent: () => ({ sourceName: 'archived.txt', bytes: Buffer.from('owned') }),
+    };
+    const artifactWorkspace = (artifact: typeof owned | typeof unbound) => artifact.taskId ? first : null;
+    const owner = createWorkbenchFileBridge({ root: first, artifactCwd: first, artifacts: store, artifactWorkspace });
+    const other = createWorkbenchFileBridge({ root: first, artifactCwd: second, artifacts: store, artifactWorkspace });
+    expect(owner.listArtifacts({})).toEqual([owned]);
+    expect(owner.readArtifact(owned.id)?.bytes.toString()).toBe('owned');
+    expect(owner.readArtifact(unbound.id)).toBeNull();
+    expect(other.listArtifacts({ runId: owned.runId })).toEqual([]);
+    expect(other.readArtifact(owned.id)).toBeNull();
   });
 
   it('serves a verified archived artifact after its disposable source path is removed', () => {

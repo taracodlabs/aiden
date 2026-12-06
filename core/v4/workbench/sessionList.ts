@@ -12,6 +12,7 @@
  * user message, else a neutral fallback — never a raw session id. Session ids
  * align with run_events, so a sidebar selection drives /api/sessions/<id>/events.
  */
+import path from 'node:path';
 import type { SessionStore, SessionRecord } from '../sessionStore';
 import type { JobEngine } from '../daemon/jobEngine';
 import type { SessionLister, SessionSummary } from './bridgeServer';
@@ -51,18 +52,33 @@ function labelFor(store: SessionStore, s: SessionRecord): string {
  * Build a read-only lister that returns recent sessions (newest-active first)
  * with readable labels. `limit` caps the list (default 40).
  */
-export function createSessionLister(store: SessionStore, limit = 40, jobs?: JobEngine): SessionLister {
+export function createSessionLister(
+  store: SessionStore,
+  limit = 40,
+  jobs?: JobEngine,
+  workspacePath?: string,
+): SessionLister {
+  const normalizeWorkspace = (value: string): string => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const workspace = workspacePath === undefined ? undefined : normalizeWorkspace(workspacePath);
+
   return {
     listSessions(): SessionSummary[] {
       const rows = store.listSessions({ orderBy: 'updated', limit });
-      return rows.map((s) => {
-        const latest = jobs
-          ? jobs.listJobs({ sessionId: s.id, limit: 1_000 })
-            .filter((job) => job.parentJobId === null)
-            .flatMap((job) => jobs.listAttempts(job.id).map((attempt) => ({ job, attempt })))
-            .sort((a, b) => b.attempt.rowId - a.attempt.rowId)[0]
-          : undefined;
-        return {
+      return rows.flatMap((s) => {
+        const rootJobs = jobs?.listJobs({ sessionId: s.id, limit: 1_000 })
+          .filter((job) => job.parentJobId === null) ?? [];
+        // Workspace-free legacy sessions have no root to match. Preserve them.
+        // Mixed sessions cannot be presented as belonging to a single workspace.
+        if (workspace !== undefined && rootJobs.some((job) =>
+          job.workspaceId !== null && normalizeWorkspace(job.workspaceId) !== workspace
+        )) return [];
+        const latest = jobs && rootJobs
+          .flatMap((job) => jobs.listAttempts(job.id).map((attempt) => ({ job, attempt })))
+          .sort((a, b) => b.attempt.rowId - a.attempt.rowId)[0];
+        return [{
           id:         s.id,
           label:      labelFor(store, s),
           lastActive: s.updatedAt || s.createdAt || 0,
@@ -74,7 +90,7 @@ export function createSessionLister(store: SessionStore, limit = 40, jobs?: JobE
             runId: latest.attempt.rowId,
             status: latest.job.status,
           } : {}),
-        };
+        }];
       });
     },
   };

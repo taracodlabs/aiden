@@ -71,6 +71,10 @@ describe.skipIf(![20, 22].includes(Number.parseInt(process.versions.node.split('
       args: [],
       env: {
         ...process.env,
+        // This fixture owns the registry and exercises the updater lifecycle.
+        AIDEN_BOOTSTRAP_SKIP_UPDATE: '0',
+        AIDEN_NO_UPDATE_CHECK: '0',
+        AIDEN_UPDATE_CHANNEL: 'stable',
         AIDEN_HOME: home,
         AIDEN_UPDATE_REGISTRY_URL: registryUrl,
       },

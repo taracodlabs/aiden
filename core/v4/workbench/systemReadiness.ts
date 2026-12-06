@@ -89,7 +89,19 @@ export function createSystemReadinessAuthority(options: {
       const chat = selected
         ? providerSnapshot.providers.find((provider) => provider.id === selected.providerId)
         : undefined;
+      const verified = (chat as (typeof chat & { verification?: { modelId?: string; ready?: boolean; authenticated?: boolean; compatible?: boolean } }))?.verification;
+      const evidenceMatches = verified?.modelId === selected?.modelId;
+      const chatReady = evidenceMatches && verified?.ready === true
+        || (verified === undefined && chat?.connectionState === 'connected' && chat.currentModel === selected?.modelId);
       const appConfigured = apps.providers.some((provider) => !['not_configured', 'unavailable'].includes(provider.health));
+      const usableAccounts = apps.accounts.filter((value) => {
+        if (!value || typeof value !== 'object') return false;
+        const account = value as { providerId?: string; status?: string; health?: string; lastCheckedAt?: number };
+        return account.status === 'active' && account.health === 'healthy'
+          && typeof account.lastCheckedAt === 'number' && account.lastCheckedAt > 0
+          && apps.providers.some(provider => provider.id === account.providerId && provider.health === 'healthy');
+      });
+      const appsReady = usableAccounts.length > 0;
       const codingConfigured = coding.model !== null;
       const codingRuntimeAvailable = coding.executable !== null && coding.state !== 'provider_unreachable';
       const codingSupported = coding.state !== 'unsupported_cli';
@@ -133,9 +145,12 @@ export function createSystemReadinessAuthority(options: {
         }, checkedAt),
         item({
           id: 'chat-provider', category: 'chat', title: 'Chat provider',
-          state: chat?.healthy ? 'ready' : chat?.configured ? 'needs_attention' : 'needs_setup',
+          state: chatReady ? 'ready' : chat?.configured ? 'needs_attention' : 'needs_setup',
           detail: chat?.healthy ? `${chat.displayName} · ${selected?.modelId}` : chat?.detail ?? 'Connect and verify a chat provider.',
           configured: chat?.configured ?? false, available: Boolean(chat), healthy: chat?.healthy ?? false,
+          authenticated: (evidenceMatches && verified?.authenticated === true) || chatReady,
+          validationAvailable: (evidenceMatches && verified?.compatible === true) || chatReady,
+          ready: chatReady ?? false,
           blocking: true, severity: chat?.healthy ? 'info' : 'error', availableActions: ['manage_provider', 'test_provider'],
         }, checkedAt),
         item({
@@ -163,9 +178,10 @@ export function createSystemReadinessAuthority(options: {
         }, checkedAt),
         item({
           id: 'apps', category: 'apps', title: 'Connected Apps',
-          state: appConfigured ? 'ready' : 'setup_available',
-          detail: appConfigured ? `${apps.accounts.length} connected account(s).` : 'Apps provider setup is available.',
-          configured: appConfigured, available: true, healthy: appConfigured,
+          state: appsReady ? 'ready' : appConfigured ? 'needs_attention' : 'setup_available',
+          detail: appsReady ? `${usableAccounts.length} checked active account(s). Each task still checks its required scopes.`
+            : appConfigured ? 'Provider configured. Connect or refresh a healthy account before using Apps.' : 'Apps provider setup is available.',
+          configured: appConfigured, available: true, healthy: appsReady, authenticated: appsReady, ready: appsReady,
           blocking: false, severity: 'info', availableActions: ['manage_apps'],
         }, checkedAt),
         ...(automations ? [item({

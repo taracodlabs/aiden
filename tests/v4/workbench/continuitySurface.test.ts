@@ -216,7 +216,12 @@ describe('minimal Workbench continuity surface', () => {
   });
   it('E27 keeps task submission explicitly unavailable when execution authority is absent', () => {
     const page = source();
-    expect(page).toContain('disabled={(!input.trim() && attachments.length === 0) || (isStreaming && hasSelectedWork) || !executionAvailable || workbenchReadOnly}');
+    const sendControl = page.match(/aria-label="Send message"[\s\S]*?disabled=\{([^{}]+)\}/)?.[1];
+    expect(sendControl).toContain('!draftReady');
+    expect(sendControl).toContain('(!input.trim() && attachments.length === 0)');
+    expect(sendControl).toContain('(isStreaming && hasSelectedWork)');
+    expect(sendControl).toContain('!executionAvailable || workbenchReadOnly');
+    expect(page).toContain('if (!executionAvailable || workbenchReadOnly)');
     expect(page).toContain('Task execution is unavailable. Open Settings → AI & Models to connect a provider.');
   });
   it('E28 binds a delayed admission only when its original empty conversation is still selected', () => {

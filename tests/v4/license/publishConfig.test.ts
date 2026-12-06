@@ -16,8 +16,7 @@ describe('npm publish config', () => {
     expect(pkg.name).toBe('aiden-runtime');
     // Well-formedness check (not a publishability gate): `-dev` is a valid
     // pre-release identifier for dev branches. The publish gate is a MANUAL
-    // `npm publish` (with 2FA); `prepublishOnly` runs typecheck + build as the
-    // ship-readiness smoke.
+    // `npm publish` (with 2FA); packing owns the build and asset verification.
     expect(pkg.version).toMatch(/^4\.\d+\.\d+(-(?:beta|rc|dev)(?:\.\d+)?)?$/);
     expect(pkg.private).not.toBe(true);
     expect(pkg.publishConfig?.access).toBe('public');
@@ -25,11 +24,13 @@ describe('npm publish config', () => {
     expect(pkg.files).toContain('LICENSE-SKILLS.md');
     expect(pkg.scripts?.prepublishOnly).not.toContain('verify-commercial-publish.mjs');
     expect(pkg.scripts?.prepublishOnly).toContain('typecheck');
-    expect(pkg.scripts?.prepublishOnly).toContain('build');
+    const packSteps = String(pkg.scripts?.prepack).split(' && ');
+    expect(packSteps).toContain('npm run build');
+    expect(packSteps).toContain('npm --prefix dashboard-next run build');
+    expect(packSteps.at(-1)).toBe('node scripts/verify-package-assets.cjs');
     // Phase 28.4.1: `npm test` was dropped from prepublishOnly because the
     // legacy v3 suite + vendored native-modules tests would block publish even
-    // when v4 source was clean. Tests run in CI (ci.yml) on push/PR and via
-    // `npm test` manually. prepublishOnly remains the typecheck + build smoke.
+    // when v4 source was clean. Tests run in CI and on demand.
     expect(pkg.scripts?.['publish:beta']).toContain('npm publish');
     expect(pkg.scripts?.['publish:stable']).toContain('npm publish');
   });

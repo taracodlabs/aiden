@@ -1,8 +1,8 @@
 import { isModelConnectionKind, type ModelConnectionKind } from '../../core/v4/product/modelConnection'
 
-export type WorkbenchView = 'chat' | 'activity' | 'artifacts' | 'apps' | 'connections' | 'skills' | 'automations' | 'sponsors' | 'brain'
+export type WorkbenchView = 'chat' | 'activity' | 'artifacts' | 'apps' | 'connections' | 'skills' | 'automations' | 'sponsors' | 'brain' | 'content-studio'
 
-const WORKBENCH_VIEWS = new Set<WorkbenchView>(['chat', 'activity', 'artifacts', 'apps', 'connections', 'skills', 'automations', 'sponsors', 'brain'])
+const WORKBENCH_VIEWS = new Set<WorkbenchView>(['chat', 'activity', 'artifacts', 'apps', 'connections', 'skills', 'automations', 'sponsors', 'brain', 'content-studio'])
 
 export type WorkbenchDestination =
   | { view: WorkbenchView; contextEntryId?: string; settings?: never; connectionKind?: never }

@@ -224,6 +224,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
   private readonly deadlines:    RequestDeadlines;
   private readonly maxRetries:   number;
   private readonly extraHeaders: Record<string, string>;
+  private readonly diagnosticSecrets: readonly string[];
   /** Phase v4.1.2-deepseek: model-mandated body fields merged on every call. */
   private readonly defaultExtraBody?: Record<string, unknown>;
 
@@ -242,6 +243,10 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
     });
     this.maxRetries       = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.extraHeaders     = opts.extraHeaders ?? {};
+    this.diagnosticSecrets = [opts.apiKey, ...Object.entries(this.extraHeaders)
+      .filter(([name]) => /^(?:authorization|proxy-authorization|cookie|(?:x-)?api[-_]?key|x-auth-token)$/i.test(name))
+      .flatMap(([, value]) => [value, value.replace(/^Bearer\s+/i, '')])]
+      .filter(Boolean).sort((a, b) => b.length - a.length);
     this.defaultExtraBody = opts.defaultExtraBody;
   }
 
@@ -254,7 +259,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
     try {
       text = await active.lifecycle.readText(active.response);
     } catch (error) {
-      const classified = active.lifecycle.classify(error);
+      const classified = this.safeFailure(active.lifecycle.classify(error));
       active.attempt.failure(classified, { sent: true });
       throw classified;
     } finally {
@@ -270,6 +275,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
         active.response.status,
         text,
         false,
+        this.diagnosticSecrets,
       );
       active.attempt.failure(error, {
         sent: true,
@@ -282,9 +288,20 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
     // inline-tool-call detector can validate names against the schemas
     // the provider was actually offered.
     const knownToolNames = collectKnownToolNames(input);
-    const output = decodeChoice(parsed, knownToolNames);
-    active.attempt.success(output, byteLength(text));
-    return output;
+    try {
+      const choice = parsed?.choices?.[0];
+      if (!choice?.message || typeof choice.finish_reason !== 'string' || !choice.finish_reason.trim()) {
+        throw new ProviderError('Provider returned no completed choice', this.providerName,
+          active.response.status, parsed, false, this.diagnosticSecrets);
+      }
+      const output = decodeChoice(parsed, knownToolNames);
+      active.attempt.success(output, byteLength(text));
+      return output;
+    } catch (err) {
+      const error = this.safeFailure(err);
+      active.attempt.failure(error, { sent: true, status: 'validation_error' });
+      throw error;
+    }
   }
 
   // ── Streaming ────────────────────────────────────────────────────────
@@ -313,7 +330,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
     const knownToolNames = collectKnownToolNames(input);
     let finalOutput: ProviderCallOutput | null = null;
     try {
-      for await (const event of decodeStream(reply.body, this.providerName, knownToolNames, active.lifecycle)) {
+      for await (const event of decodeStream(reply.body, this.providerName, knownToolNames, active.lifecycle, this.diagnosticSecrets)) {
         if (event.type === 'done') finalOutput = event.output;
         yield event;
       }
@@ -326,7 +343,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
         );
       }
     } catch (error) {
-      const classified = active.lifecycle.classify(error);
+      const classified = this.safeFailure(active.lifecycle.classify(error));
       active.attempt.failure(classified, {
         sent: true,
         ...(classified instanceof Error && classified.name === 'AbortError'
@@ -371,6 +388,15 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
     return body;
   }
 
+  private safeFailure(error: unknown): Error {
+    if (error instanceof ProviderError) return error;
+    if (error instanceof Error && error.name === 'AbortError') {
+      return Object.assign(new Error('Provider request aborted'), { name: 'AbortError' });
+    }
+    return new ProviderError('Provider response failed', this.providerName,
+      undefined, error, true, this.diagnosticSecrets);
+  }
+
   // ── Network with retry/timeout ───────────────────────────────────────
 
   private buildHeaders(streaming: boolean): Record<string, string> {
@@ -405,8 +431,9 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
         logicalCallId,
         requestBytes: null,
       });
-      accounting.failure(error, { sent: false });
-      throw error;
+      const failure = this.safeFailure(error);
+      accounting.failure(failure, { sent: false });
+      throw failure;
     }
 
     let lastErr: unknown = null;
@@ -433,7 +460,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
         }));
         lifecycle.markHeaders();
       } catch (err: any) {
-        const classified = lifecycle.classify(err);
+        const classified = this.safeFailure(lifecycle.classify(err));
         lifecycle.cleanup();
         if (classified instanceof Error && classified.name === 'AbortError') {
           accounting.failure(classified, { sent: true, status: 'interrupted' });
@@ -448,6 +475,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
             undefined,
             err,
             true,
+            this.diagnosticSecrets,
           );
         }
         accounting.failure(lastErr, { sent: true });
@@ -466,7 +494,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
       try {
         responseText = await lifecycle.readText(response);
       } catch (error) {
-        const classified = lifecycle.classify(error);
+        const classified = this.safeFailure(lifecycle.classify(error));
         lifecycle.cleanup();
         accounting.failure(classified, { sent: true });
         throw classified;
@@ -478,7 +506,8 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
       // non-streaming path reaches here with a body — the streaming
       // path's 4xx already failed before the body would be relevant.
       if (status === 400 && !streaming) {
-        const recovered = tryRecoverLegacyToolCall(responseText);
+        const recovered = this.diagnosticSecrets.some(secret => responseText.includes(secret))
+          ? null : tryRecoverLegacyToolCall(responseText);
         if (recovered) {
           lifecycle.markHeaders();
           return { response: synthesiseRecoveredResponse(recovered), lifecycle, attempt: accounting };
@@ -490,6 +519,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
           400,
           tryParseJson(responseText),
           false,
+          this.diagnosticSecrets,
         );
         accounting.failure(error, { sent: true, responseBytes: byteLength(responseText) });
         throw error;
@@ -499,7 +529,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
       lifecycle.cleanup();
 
       if (status === 429) {
-        const error = new ProviderRateLimitError(this.providerName, raw);
+        const error = new ProviderRateLimitError(this.providerName, raw, this.diagnosticSecrets);
         accounting.failure(error, { sent: true, responseBytes: encodedByteLength(raw) });
         if (attempt < totalTries - 1) {
           await sleep(
@@ -518,6 +548,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
           status,
           raw,
           true,
+          this.diagnosticSecrets,
         );
         accounting.failure(error, { sent: true, responseBytes: encodedByteLength(raw) });
         if (attempt < totalTries - 1) {
@@ -533,6 +564,7 @@ export class ChatCompletionsAdapter implements ProviderAdapter {
         status,
         raw,
         false,
+        this.diagnosticSecrets,
       );
       accounting.failure(error, { sent: true, responseBytes: encodedByteLength(raw) });
       throw error;
@@ -833,6 +865,7 @@ async function* decodeStream(
   providerName:   string,
   knownToolNames?: ReadonlySet<string>,
   lifecycle?: RequestLifecycle,
+  secrets: readonly string[] = [],
 ): AsyncGenerator<StreamEvent, void, void> {
   const tools:     Map<number, StreamingTool> = new Map();
   let textBuffer:  string                = '';
@@ -854,9 +887,9 @@ async function* decodeStream(
     // would make the loop wait until the server eventually closes,
     // which can be tens of seconds.
     if (chunk?.error) {
-      const recovered = tryRecoverLegacyToolCall(
-        JSON.stringify({ error: chunk.error }),
-      );
+      const envelope = JSON.stringify({ error: chunk.error });
+      const recovered = secrets.some(secret => envelope.includes(secret))
+        ? null : tryRecoverLegacyToolCall(envelope);
       if (recovered) {
         for (const tc of recovered.toolCalls) {
           yield { type: 'tool_call', toolCall: tc };
@@ -882,6 +915,7 @@ async function* decodeStream(
         undefined,
         chunk.error,
         true,
+        secrets,
       );
     }
 
@@ -931,6 +965,10 @@ async function* decodeStream(
     }
 
     if (choice.finish_reason) finishReason = choice.finish_reason;
+  }
+
+  if (!finishReason) {
+    throw new ProviderError('Provider stream ended before a terminal choice', providerName);
   }
 
   const finalisedToolCalls: ToolCallRequest[] = Array.from(tools.entries())
