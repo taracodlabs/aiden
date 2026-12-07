@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [ main, v4-rewrite ]
   push:
-    branches: [ main, v4-rewrite ]
+    branches: ['**']
 
 # Cancel in-progress runs when a new commit lands on the same branch.
 concurrency:
@@ -99,17 +99,40 @@ jobs:
   security:
     name: Security scan
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20.x'
           cache: 'npm'
+
+      - name: Scan changed Git content with checksum-verified Gitleaks
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$PR_BASE_SHA"
+          else
+            base="$BEFORE_SHA"
+            if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+              base="$(git merge-base origin/main HEAD)"
+              if [[ "$base" == "$HEAD_SHA" ]]; then
+                base="$(git rev-parse HEAD^)"
+              fi
+            fi
+          fi
+          node scripts/security/scan-secrets.mjs git "$base..$HEAD_SHA"
 
       - uses: ./.github/actions/use-linux-node-headers
 
@@ -139,10 +162,11 @@ jobs:
   # Aggregator — a stable, matrix-independent status the branch ruleset can
   # require. The `test` job's per-cell check names are dynamic (os · node), so
   # none of them can serve as the fixed required context. This job passes iff
-  # the entire test matrix and the dependency and secret scan pass.
+  # the test matrix and security scan pass, plus distribution qualification on
+  # security and release pull requests.
   build-type-check:
     name: Build & Type Check
-    needs: [test, security]
+    needs: [test, security, distribution-qualification]
     # Run even when `test` failed so a red matrix yields a RED required check —
     # not a skipped one that would leave the PR stuck awaiting the context.
     if: always()
@@ -150,9 +174,17 @@ jobs:
     steps:
       - name: Confirm CI matrix and security scan passed
         shell: bash
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+          DISTRIBUTION_RESULT: ${{ needs['distribution-qualification'].result }}
+          DISTRIBUTION_REQUIRED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'security/'))) }}
         run: |
-          test "${{ needs.test.result }}" = "success"
-          test "${{ needs.security.result }}" = "success"
+          test "$TEST_RESULT" = "success"
+          test "$SECURITY_RESULT" = "success"
+          if [[ "$DISTRIBUTION_REQUIRED" == "true" ]]; then
+            test "$DISTRIBUTION_RESULT" = "success"
+          fi
 
   distribution-qualification:
     name: Distribution qualification · ${{ matrix.os }}
@@ -161,7 +193,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'release/v4.22.0'))
+      (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'security/'))))
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     permissions:
@@ -204,12 +236,28 @@ jobs:
           test -f "$archive"
           npm install --prefix qualification/installed --no-audit --no-fund "$archive"
           node scripts/acceptance/installed-workbench.cjs qualification/installed/node_modules/aiden-runtime
+      - name: Scan npm package archive and installed package tree
+        shell: bash
+        run: |
+          archive=$(find ./qualification -maxdepth 1 -name '*.tgz' -print -quit)
+          test -f "$archive"
+          installed=qualification/installed/node_modules/aiden-runtime
+          test -d "$installed"
+          node scripts/security/scan-secrets.mjs dir "$archive" "$installed"
       - name: Build unsigned desktop distribution
         shell: bash
         run: |
           archive=$(find ./qualification -maxdepth 1 -name '*.tgz' -print -quit)
           test -f "$archive"
           npm run dist -- "$archive" "${{ matrix.target }}"
+      - name: Extract Electron archives and scan distribution outputs
+        shell: bash
+        run: |
+          while IFS= read -r -d '' asar_file; do
+            destination="${asar_file}.scan-extracted"
+            npx --no-install asar extract "$asar_file" "$destination"
+          done < <(find release -type f -name '*.asar' -print0)
+          node scripts/security/scan-secrets.mjs dir release
       - name: Run Workbench with the packaged Node and SQLite
         run: node scripts/acceptance/packaged-runtime.cjs
       - name: Exercise one-click installation and uninstall on the disposable Windows runner

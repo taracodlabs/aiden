@@ -246,3 +246,7 @@ docs/v4.2-recon-report.md
 # got captured as a filename. Listed by their bytes so git matches.
 C*Tempaudit-out.txt
 C*UsersshivaDevOSrelease-notes.md
+
+# Local authentication state and API key hashes
+/config/whatsapp-auth/
+/config/api-keys.json
