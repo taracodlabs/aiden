@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -31,6 +31,19 @@ async function findAsarFiles(root) {
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) await visit(fullPath);
       else if (entry.isFile() && entry.name.toLowerCase().endsWith('.asar')) result.push(fullPath);
+    }
+  }
+  await visit(root);
+  return result;
+}
+
+async function findTgzFiles(root) {
+  const result = [];
+  async function visit(current) {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const fullPath = path.join(current, entry.name);
+      if (entry.isDirectory()) await visit(fullPath);
+      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.tgz')) result.push(fullPath);
     }
   }
   await visit(root);
@@ -83,25 +96,34 @@ async function main() {
     }
 
     const asarCli = path.resolve('node_modules/@electron/asar/bin/asar.js');
-    for (const target of args) {
+    for (const [index, target] of args.entries()) {
       const absolute = path.resolve(target);
       const stats = await stat(absolute);
-      const extension = path.extname(absolute).toLowerCase();
-      if (stats.isFile() && (extension === '.tgz' || absolute.toLowerCase().endsWith('.tar.gz') || extension === '.tar')) {
-        const extracted = path.join(tempRoot, `archive-${path.basename(absolute).replace(/[^a-z0-9.-]/gi, '_')}`);
-        await mkdir(extracted);
-        const tarArgs = absolute.toLowerCase().endsWith('.tar') ? ['-xf', absolute, '-C', extracted] : ['-xzf', absolute, '-C', extracted];
-        execFileSync('tar', tarArgs, { stdio: 'inherit' });
-        run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', extracted]);
-        continue;
-      }
+      // npm emits .tgz files, while Gitleaks' archive reader recognizes the
+      // equivalent .tar.gz suffix. Copying to a scanner-owned temp path avoids
+      // platform-specific extraction commands and keeps the source path opaque.
+      const scanTarget = stats.isFile() && path.extname(absolute).toLowerCase() === '.tgz'
+        ? path.join(tempRoot, `input-${index}.tar.gz`)
+        : absolute;
+      if (scanTarget !== absolute) await copyFile(absolute, scanTarget);
       if (stats.isDirectory()) {
         for (const archive of await findAsarFiles(absolute)) {
           const extracted = `${archive}.scan-extracted`;
           run(process.execPath, [asarCli, 'extract', archive, extracted]);
         }
+        // Scan an isolated copy so workspace ignore rules cannot hide generated
+        // distribution paths such as node_modules or dist from Gitleaks.
+        const stagedDirectory = path.join(tempRoot, `directory-${index}`);
+        await cp(absolute, stagedDirectory, { recursive: true, force: false, errorOnExist: true });
+        run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', stagedDirectory], { cwd: tempRoot });
+        for (const [archiveIndex, archive] of (await findTgzFiles(stagedDirectory)).entries()) {
+          const normalizedArchive = path.join(tempRoot, `nested-${index}-${archiveIndex}.tar.gz`);
+          await copyFile(archive, normalizedArchive);
+          run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', normalizedArchive], { cwd: tempRoot });
+        }
+        continue;
       }
-      run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', absolute]);
+      run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', scanTarget], { cwd: tempRoot });
     }
   } finally {
     await rm(tempRoot, { recursive: true, force: true });

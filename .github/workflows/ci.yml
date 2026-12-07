@@ -236,14 +236,14 @@ jobs:
           test -f "$archive"
           npm install --prefix qualification/installed --no-audit --no-fund "$archive"
           node scripts/acceptance/installed-workbench.cjs qualification/installed/node_modules/aiden-runtime
-      - name: Scan npm package archive and extracted package
+      - name: Scan npm package archive and installed package tree
         shell: bash
         run: |
           archive=$(find ./qualification -maxdepth 1 -name '*.tgz' -print -quit)
           test -f "$archive"
-          mkdir -p qualification/package
-          tar -xzf "$archive" -C qualification/package
-          node scripts/security/scan-secrets.mjs dir "$archive" qualification/package
+          installed=qualification/installed/node_modules/aiden-runtime
+          test -d "$installed"
+          node scripts/security/scan-secrets.mjs dir "$archive" "$installed"
       - name: Build unsigned desktop distribution
         shell: bash
         run: |
