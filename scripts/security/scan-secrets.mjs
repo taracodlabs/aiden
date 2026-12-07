@@ -78,7 +78,7 @@ async function main() {
     console.log(`Using checksum-verified Gitleaks ${VERSION}`);
 
     if (mode === 'git') {
-      run(binary, ['git', '--log-opts', args[0], '--redact', '--exit-code', '1', '.']);
+      run(binary, ['git', '--config', path.resolve('scripts/security/gitleaks.toml'), '--log-opts', args[0], '--redact', '--exit-code', '1', '.']);
       return;
     }
 
@@ -92,7 +92,7 @@ async function main() {
         await mkdir(extracted);
         const tarArgs = absolute.toLowerCase().endsWith('.tar') ? ['-xf', absolute, '-C', extracted] : ['-xzf', absolute, '-C', extracted];
         execFileSync('tar', tarArgs, { stdio: 'inherit' });
-        run(binary, ['dir', '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', extracted]);
+        run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', extracted]);
         continue;
       }
       if (stats.isDirectory()) {
@@ -101,7 +101,7 @@ async function main() {
           run(process.execPath, [asarCli, 'extract', archive, extracted]);
         }
       }
-      run(binary, ['dir', '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', absolute]);
+      run(binary, ['dir', '--config', path.resolve('scripts/security/gitleaks.toml'), '--redact', '--exit-code', '1', '--max-archive-depth', '5', '--max-target-megabytes', '2048', absolute]);
     }
   } finally {
     await rm(tempRoot, { recursive: true, force: true });

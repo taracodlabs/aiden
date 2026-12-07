@@ -1,0 +1,19 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Known non-secret code expression detected in the generated execution loop bundle."
+condition = "AND"
+paths = ['''dist/core/executionLoop\.js$''']
+regexTarget = "match"
+regexes = ['''api\.model\s*\|\|''']
+
+[[rules.allowlists]]
+description = "Known non-secret code expression detected in the generated provider bundle."
+condition = "AND"
+paths = ['''dist/providers/index\.js$''']
+regexTarget = "match"
+regexes = ['''apiConfig\.model\s*\|\|''']
