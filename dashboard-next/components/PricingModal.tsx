@@ -106,14 +106,15 @@ export default function PricingModal({ onClose, onActivate, onRefresh, onOpenPro
 
       <div className="commercial-plans">
         <article><span className="eyebrow">Free</span><h3>$0</h3><p>Core local Aiden remains available without an account or payment.</p></article>
-        <article className="is-pro"><span className="eyebrow">Pro Beta</span><h3>$19 USD <small>/ month</small></h3>
-          <p>Private Content Studio access on up to two active devices.</p>
+        <article className="is-pro"><span className="eyebrow">Pro</span><h3>$19 USD <small>/ month</small></h3>
+          <p>Capped Managed inference allowance when available.</p>
           <label htmlFor="commercial-currency">Display estimate</label>
           <select id="commercial-currency" value={currency} onChange={(event) => setCurrency(event.target.value)}>
             {Object.keys(estimates).map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
           <p className="commercial-estimate">Approx. {price.symbol}{price.monthly} / month. Estimate only; the secure account page shows the actual checkout currency and charge.</p>
         </article>
+        <article><span className="eyebrow">Pro Plus</span><h3>$29 USD <small>/ month</small></h3><p>Higher capped Managed inference allowance when available.</p></article>
       </div>
 
       <div className="commercial-actions">

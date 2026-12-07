@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 const root = path.resolve(__dirname, '../../..');
 
 describe('stable release identity', () => {
-  it('aligns stable metadata with the published channel', () => {
+  it('aligns stable release metadata across the manifest, lockfile and docs', () => {
     const manifest = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as {
       name: string;
       version: string;
@@ -20,16 +20,17 @@ describe('stable release identity', () => {
       packages: Record<string, { version?: string }>;
     };
     const readme = readFileSync(path.join(root, 'README.md'), 'utf8');
-    const notes = readFileSync(path.join(root, 'RELEASE-NOTES-v4.21.2.md'), 'utf8');
+    const changelog = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
+    const { version } = manifest;
 
-    expect(manifest).toMatchObject({ name: 'aiden-runtime', version: '4.21.2' });
-    expect(lock.version).toBe('4.21.2');
-    expect(lock.packages['']?.version).toBe('4.21.2');
+    expect(manifest.name).toBe('aiden-runtime');
+    expect(version).toMatch(/^4\.\d+\.\d+$/);
+    expect(lock.version).toBe(version);
+    expect(lock.packages['']?.version).toBe(version);
     expect(lock.packages['packages/aiden-os']?.version).toBe('4.18.0');
-    expect(readme).toContain('**Stable:** `v4.21.2` through npm `latest`');
-    expect(readme).toContain('npm latest → 4.21.2');
-    expect(readme).not.toContain('**Local release candidate:** `v4.21.2`');
-    expect(notes).toContain('# Aiden v4.21.2');
-    expect(notes).toContain('stable runtime release');
+    expect(readme).toContain(`**Stable:** \`v${version}\` through npm \`latest\``);
+    expect(readme).toContain(`npm latest → ${version}`);
+    expect(readme).not.toContain(`**Local release candidate:** \`v${version}\``);
+    expect(changelog.match(/^## v[^\r\n ]+/m)?.[0]).toBe(`## v${version}`);
   });
 });

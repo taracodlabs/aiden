@@ -22,7 +22,7 @@
   --muted3:  #9a9a9a;
 
   /* Accent — Taracod #FF6B35 */
-  --orange:  #FF6B35;
+  --orange:  #ff6c65;
   --orange2: rgba(255,107,53,0.10);
   --orange3: rgba(255,107,53,0.05);
   --green:   #22c55e;
@@ -1361,6 +1361,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, summary:focus
 
 /* ── Settings shell ─────────────────────────────────────────── */
 .settings-drawer { width: min(860px, 96vw); box-shadow: -24px 0 60px rgba(0,0,0,0.5); }
+.settings-drawer::backdrop { background: rgba(0,0,0,0.6); backdrop-filter: blur(2px); }
 .settings-header { min-height: 58px; }
 .settings-header > span { font: 650 15px var(--sans) !important; }
 .settings-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); overflow: hidden; }
@@ -1377,6 +1378,16 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, summary:focus
 
 /* ── First-run presentation ─────────────────────────────────── */
 .onboarding-dialog { width: min(92vw, 560px); max-height: min(90vh, 720px); overflow-y: auto; padding: 34px; border: 1px solid var(--border2); border-radius: 18px; background: var(--bg1); box-shadow: var(--shadow); color: var(--text); }
+.guided-start-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.78); backdrop-filter: blur(6px); }
+.guided-start { position: fixed; z-index: 1001; top: 50%; left: 50%; transform: translate(-50%,-50%); display: flex; flex-direction: column; overflow: hidden; }
+.guided-start-content { overflow-y: auto; min-height: 0; padding-right: 4px; }
+.guided-start > .onboarding-actions, .guided-start > h2, .guided-start > .guided-start-step { flex-shrink: 0; }
+.guided-start .guided-start-step { font-size: 12px; margin: 0 0 8px; color: var(--muted3); }
+.guided-start textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; padding: 12px; border: 1px solid var(--border2); border-radius: 8px; background: var(--bg2); color: var(--text); font: inherit; margin-top: 8px; }
+.guided-start-managed { border: 1px solid var(--border2); border-radius: 10px; padding: 14px; margin-top: 12px; }
+.guided-start-review { display: grid; gap: 6px; }
+.guided-start-review dt { font-weight: 600; }
+.guided-start-review dd { margin: 0 0 10px; color: var(--muted3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .onboarding-dialog h2 { margin: 8px 0 8px; color: var(--text); font: 680 25px/1.25 var(--sans); letter-spacing: -0.02em; }
 .onboarding-dialog p { margin: 8px 0 18px; color: var(--muted3); font: 14px/1.62 var(--sans); }
 .onboarding-icon { width: 34px; height: 34px; display: inline-grid; place-items: center; border-radius: 10px; background: var(--orange2); color: var(--orange); font: 700 13px var(--sans); }
@@ -1460,3 +1471,5 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, summary:focus
 .mcp-setup-form fieldset { border: 0; padding: 0; margin: 12px 0; min-width: 0; display: grid; gap: 12px; }
 .mcp-setup-form label { display: grid; gap: 6px; min-width: 0; }
 .mcp-setup-form input, .mcp-setup-form textarea, .mcp-setup-form select { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--text); }
+
+.settings-drawer[open] { display: flex; }

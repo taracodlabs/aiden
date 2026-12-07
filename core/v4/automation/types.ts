@@ -73,6 +73,7 @@ export interface AutomationDeliverySpec extends AutomationDeliveryTargetSpec {
 }
 
 export interface AutomationRevisionSpec {
+  managedTest?: { routeId: string; accountId: string };
   visual?: import('./visualWorkflow').VisualWorkflow;
   action: AutomationActionSpec;
   trigger: AutomationTriggerSpec;

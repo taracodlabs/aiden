@@ -72,11 +72,13 @@ describe('Workbench rendered premium-quality contracts', () => {
   it('uses one understandable global state and precise privacy wording', () => {
     expect(page).not.toContain('Private and local');
     expect(page).toContain('Local workspace');
-    expect(page).toContain('Cloud model connected');
-    expect(page).toContain("runtimeConnection === 'connected' && executionAvailable");
+    expect(page).toContain('Ollama configured');
+    expect(page).toContain('Custom endpoint configured');
+    expect(page).toContain('Managed TEST selected');
+    expect(page).toContain("runtimeConnection === 'connected' && executionAvailable && Boolean(activeProvider)");
     expect(page).toContain('Model setup required');
     expect(page).not.toContain('>Clear view</button>');
-    expect(page).toContain('Reset view');
+    expect(page).toContain('aria-label="New Chat" onClick={startNewChat}');
   });
 
   it('keeps normal product copy readable instead of shrinking it into telemetry', () => {

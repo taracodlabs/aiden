@@ -66,6 +66,11 @@ function validateSpec(spec: AutomationRevisionSpec): void {
   if (!spec.trigger || typeof spec.trigger !== 'object' || !TRIGGER_KINDS.has(spec.trigger.kind)) {
     throw new Error('Automation trigger kind is invalid');
   }
+  if (spec.managedTest && (spec.trigger.kind !== 'schedule' || spec.action.kind !== 'prompt' || spec.visual || spec.delivery
+      || !/^[A-Za-z0-9_.:-]{1,160}$/.test(spec.managedTest.routeId) || !/^account_[A-Za-z0-9_-]+$/.test(spec.managedTest.accountId)
+      || spec.policies?.retry?.maxAttempts !== 1 || spec.budget?.modelCalls !== 1)) {
+    throw new Error('Managed TEST automation requires a scheduled prompt and exactly one provider call per occurrence.');
+  }
   if ('bindingId' in spec.trigger
       && (!spec.trigger.bindingId.trim() || spec.trigger.bindingId.length > 512
         || /[\u0000-\u001f\u007f]/.test(spec.trigger.bindingId))) {
@@ -300,6 +305,7 @@ export function createAutomationAuthority(options: { db: Database.Database }): A
       }
       const spec: AutomationRevisionSpec = {
         action: command.action, trigger: command.trigger, policies: command.policies,
+        ...(command.managedTest ? { managedTest: { ...command.managedTest } } : {}),
         ...(command.visual ? { visual: structuredClone(command.visual) } : {}),
         capabilities: [...command.capabilities], credentialRefs: [...command.credentialRefs],
         ...(command.workspace ? { workspace: { rootPath: path.resolve(command.workspace.rootPath) } } : {}),

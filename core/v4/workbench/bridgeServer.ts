@@ -25,6 +25,7 @@
  * `id:` field, so a dropped connection resumes via `Last-Event-ID` with no gaps.
  */
 
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +48,8 @@ import type { WorkbenchAppsPort, WorkbenchAppPreviewInput } from './appsPort';
 import type { WorkbenchCodingPort } from './codingPort';
 import type { WorkbenchProviderSetupAuthority } from './providerSetupAuthority';
 import type { SystemReadinessProjection } from './systemReadiness';
+import type { WorkbenchContinuationStore, PendingTaskDraft } from './continuationStore';
+import type { DevelopmentEnvironment } from './developmentEnvironment';
 import type { ProductEdition } from '../commercial/edition';
 import type { WorkbenchLiveExecutionPort } from './liveExecution';
 import type { WorkbenchAutomationPort } from './automationPort';
@@ -106,7 +109,7 @@ export interface EnqueueResult {
  *  which routes it through the same approval/safe-mode-gated dispatcher a CLI
  *  turn uses. When absent, POST /api/tasks returns 503. */
 export interface TaskEnqueuer {
-  enqueue(task: { message: string; sessionId?: string; idempotencyKey?: string; browserCheck?: unknown }): EnqueueResult;
+  enqueue(task: { managedRouteId?: string; managedAccountId?: string; managedPaymentId?: string; message: string; sessionId?: string; idempotencyKey?: string; browserCheck?: unknown; executionMode?: 'chat' | 'work' }): EnqueueResult;
 }
 
 /** Result of a stop/cancel request against a run. */
@@ -298,6 +301,8 @@ export interface WorkbenchBridgeOptions {
   providerSetup?: WorkbenchProviderSetupAuthority;
   /** Aggregate product-readiness projection; never owns execution. */
   readiness?: { snapshot(sessionId?: string): Promise<SystemReadinessProjection> };
+  continuation?: WorkbenchContinuationStore;
+  developmentEnvironment?: () => Promise<DevelopmentEnvironment>;
   /** Read-only normalized projection over the exact selected durable execution. */
   liveExecution?: WorkbenchLiveExecutionPort;
   /** Exact browser-plugin grant adapter. */
@@ -306,6 +311,7 @@ export interface WorkbenchBridgeOptions {
    * remains owned by the public product host, never by the renderer. */
   commercial?: WorkbenchCommercialPort;
   account?: import('../product/accountClient').AccountClientPort;
+  managedAccount?: import('../product/managedClient').ManagedClient;
   /** Reliable automation projection and commands over canonical SQLite authority. */
   automations?: WorkbenchAutomationPort;
   /** Durable Agentic Presence projection. It cannot execute work directly. */
@@ -408,11 +414,24 @@ function toWire(r: RunEventRich): WireEvent {
   };
 }
 
-function projectAssistantOutput(reader: RunEventReader, runId: number): WorkbenchAssistantOutputChunk[] {
+function projectAssistantOutput(
+  reader: RunEventReader,
+  runId: number,
+  completedAttempt: boolean,
+): WorkbenchAssistantOutputChunk[] {
+  const scope = { scope: 'run_id' as const, runId, category: 'assistant', limit: 5_000 };
+  let events = reader.listEventsScoped({ ...scope, kind: 'assistant.message' });
+  // Successful Chat attempts can persist user-visible deltas without a
+  // separate final-message event. An explicit reset invalidates earlier text.
+  if (events.length === 0 && completedAttempt) {
+    const assistantEvents = reader.listEventsScoped(scope);
+    const lastResetId = assistantEvents.reduce((last, event) =>
+      event.kind === 'assistant.reset' ? Math.max(last, event.id) : last, 0);
+    events = assistantEvents.filter(event =>
+      event.kind === 'assistant.stream' && event.visibility === 'user' && event.id > lastResetId);
+  }
   const seen = new Set<number>();
-  return reader.listEventsScoped({
-    scope: 'run_id', runId, category: 'assistant', kind: 'assistant.message', limit: 5_000,
-  })
+  return events
     .sort((a, b) => a.seq - b.seq || a.id - b.id)
     .flatMap((event) => {
       if (seen.has(event.id)) return [];
@@ -472,6 +491,26 @@ function injectToken(html: string, token: string): string {
   return html.includes('</head>') ? html.replace('</head>', `${tag}</head>`) : `${tag}${html}`;
 }
 
+function desktopContentPolicy(html: string): Record<string, string> {
+  if (process.env.AIDEN_DESKTOP_WORKBENCH !== '1') return {};
+  const hashes = Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi),
+    ([, body]) => `'sha256-${createHash('sha256').update(body).digest('base64')}'`);
+  return {
+    'Content-Security-Policy': [
+      "default-src 'none'",
+      `script-src 'self' ${hashes.join(' ')}`,
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "connect-src 'self'",
+      "font-src 'self'",
+      "base-uri 'none'",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+    ].join('; '),
+    'X-Content-Type-Options': 'nosniff',
+  };
+}
+
 /**
  * Serve a file from the built static dashboard. Confines every path to
  * `staticDir` (no traversal), injects the token into HTML, and falls back to
@@ -491,7 +530,7 @@ async function serveStatic(res: http.ServerResponse, staticDir: string, urlPath:
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': buf.length,
-      ...(dynamicHtml ? { 'Cache-Control': 'no-store' } : {}),
+      ...(dynamicHtml ? { 'Cache-Control': 'no-store', ...desktopContentPolicy(buf.toString('utf8')) } : {}),
     });
     res.end(buf);
   };
@@ -571,8 +610,60 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
 
     // The write endpoints — both token-gated (see passesWriteGate). Every other
     // non-GET is rejected.
+    if (url.pathname === '/api/workbench/development-environment') {
+      if (!passesTokenGate(req, res)) return;
+      if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }); return; }
+      if (!opts.developmentEnvironment) { sendJson(res, 503, { error: 'Environment check unavailable' }); return; }
+      void opts.developmentEnvironment().then(value => sendJson(res, 200, value))
+        .catch(() => sendJson(res, 503, { error: 'Environment check failed. Retry without changing your setup.' }));
+      return;
+    }
+    if (url.pathname === '/api/workbench/continuation') {
+      if (!passesTokenGate(req, res)) return;
+      if (!opts.continuation) { sendJson(res, 503, { error: 'Durable draft storage is unavailable.' }); return; }
+      if (req.method === 'GET') {
+        const record = opts.continuation.read(url.searchParams.get('sessionId') || undefined);
+        let attachments: WorkbenchAttachment[] = [];
+        let attachmentError = false;
+        try {
+          if (record?.attachmentIds.length) {
+            if (!opts.attachments) throw new Error('Attachments unavailable');
+            attachments = opts.attachments.resolveAttachments(record.attachmentIds);
+          }
+        } catch { attachmentError = true; }
+        sendJson(res, 200, { record, attachments: attachments.map(({ id, name, mime, size }) => ({ id, name, mime, size })), attachmentError,
+          onboardingComplete: opts.continuation.read()?.onboardingComplete ?? Boolean(opts.sessions?.listSessions().length) });
+      } else if (req.method === 'PUT') {
+        void readJsonBody(req, 48 * 1024).then(body => {
+          const draft = body.draft as PendingTaskDraft;
+          if (draft?.attachmentIds?.length) {
+            if (!opts.attachments) throw new Error('Attachments unavailable');
+            opts.attachments.resolveAttachments(draft.attachmentIds);
+          }
+          if (typeof body.sessionId !== 'string' || typeof body.expectedRevision !== 'number') throw new Error('Invalid identity');
+          sendJson(res, 200, opts.continuation!.save(body.sessionId, body.expectedRevision, draft));
+        }).catch(() => sendJson(res, 409, { error: 'Draft could not be saved. Reload to reconcile changes or reselect missing attachments.' }));
+      } else sendJson(res, 405, { error: 'Method not allowed' });
+      return;
+    }
     if (req.method === 'POST' && url.pathname === '/api/tasks') { handlePostTask(req, res); return; }
     if (req.method === 'POST' && url.pathname === '/api/attachments') { handleAttachmentUpload(req, res); return; }
+    const managedAction = url.pathname.match(/^\/api\/managed\/account\/(status|begin|disconnect|overview)$/);
+    if (req.method === 'POST' && managedAction) {
+      if (!passesTokenGate(req, res)) return;
+      const managed = opts.managedAccount;
+      if (!managed) { sendJson(res, 503, { error: 'Managed TEST is unavailable.' }); return; }
+      void readJsonBody(req, 1024).then(async (body): Promise<unknown> => {
+        if (Object.keys(body).length) throw new Error('Managed account action takes no credential input');
+        switch (managedAction[1]) {
+          case 'begin': return managed.begin('workbench');
+          case 'disconnect': return managed.disconnect();
+          case 'overview': return managed.managedAccount();
+          default: return managed.status();
+        }
+      }).then(value => sendJson(res, 200, value)).catch(() => sendJson(res, 409, { error: 'Managed account action could not complete.' }));
+      return;
+    }
     const accountAction = url.pathname.match(/^\/api\/account\/(status|begin|disconnect)$/);
     if (req.method === 'POST' && accountAction) {
       if (!passesTokenGate(req, res)) return;
@@ -713,6 +804,14 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
     const providerOAuthMatch = url.pathname.match(/^\/api\/providers\/([^/]+)\/oauth\/start$/);
     if (req.method === 'POST' && providerOAuthMatch) {
       handleProviderOAuth(req, res, providerOAuthMatch[1]); return;
+    }
+    const providerOAuthCancel = url.pathname.match(/^\/api\/providers\/auth-sessions\/(auth_[A-Za-z0-9]+)\/cancel$/);
+    if (req.method === 'POST' && providerOAuthCancel) {
+      if (!passesWriteGate(req, res)) return;
+      req.resume();
+      const session = opts.providerSetup?.cancelOAuth?.(providerOAuthCancel[1]);
+      sendJson(res, session ? 200 : 404, session ?? { error: 'authentication session not found' });
+      return;
     }
     if (req.method === 'POST' && url.pathname === '/api/providers/model/session') {
       handleProviderModelChange(req, res, 'session'); return;
@@ -935,7 +1034,8 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
     const servePlainPage = (): void => {
       const page = WORKBENCH_DASHBOARD_HTML.replace('__WORKBENCH_TOKEN__', () => opts.token ?? '');
       const body = Buffer.from(page, 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': body.length });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': body.length,
+        ...desktopContentPolicy(body.toString('utf8')) });
       res.end(body);
     };
     if (url.pathname === '/plain' || url.pathname === '/plain.html') { servePlainPage(); return; }
@@ -1177,7 +1277,11 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
             ...projection,
             modelBinding: retryModels?.jobBinding ?? null,
             selectedModelBinding: retryModels?.selectedBinding ?? null,
-            assistantOutput: projectAssistantOutput(opts.reader, projection.identity.runId),
+            assistantOutput: projectAssistantOutput(
+              opts.reader,
+              projection.identity.runId,
+              projection.job.status === 'completed' && projection.activeAttempt.status === 'succeeded',
+            ),
           }
         : { error: 'durable projection not found' });
       return;
@@ -1543,8 +1647,8 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
       }
       try {
         const result = scope === 'session'
-          ? await opts.providerSetup!.setSessionModel({ sessionId, providerId, modelId })
-          : await opts.providerSetup!.setDefaultModel({ providerId, modelId });
+          ? await opts.providerSetup!.setSessionModel({ sessionId, providerId, modelId, reasoningEffort: body.reasoningEffort })
+          : await opts.providerSetup!.setDefaultModel({ providerId, modelId, reasoningEffort: body.reasoningEffort });
         sendJson(res, 200, result);
       } catch (error) { sendJson(res, 400, { error: managementError(error) }); }
     }).catch(() => sendJson(res, 400, { error: 'invalid JSON body' }));
@@ -1839,7 +1943,12 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
             throw new Error('App preview changed; review the exact action again');
           }
         }
+        const managedTest = body.managedRouteId === undefined ? undefined : await (async () => {
+          if (!opts.managedAccount || typeof body.managedRouteId !== 'string') throw new Error('Managed TEST is unavailable.');
+          return opts.managedAccount.authorizeSchedule(body.managedRouteId);
+        })();
         const result = opts.automations!.create({
+          ...(managedTest ? { managedTest } : {}),
           name,
           ...(typeof body.requestId === 'string' ? { requestId: body.requestId } : {}),
           action: body.action as never,
@@ -2072,10 +2181,43 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
 
   function handlePostTask(req: http.IncomingMessage, res: http.ServerResponse): void {
     if (!passesWriteGate(req, res)) return;
-    readJsonBody(req, 64 * 1024).then((body) => {
+    readJsonBody(req, 64 * 1024).then(async (body) => {
       const message = typeof body?.message === 'string' ? stripPasteMarkers(body.message).trim() : '';
       if (!message) { sendJson(res, 400, { error: 'body requires a non-empty "message"' }); return; }
       if (!opts.enqueue) { sendJson(res, 503, { error: 'task execution unavailable (daemon not wired)' }); return; }
+      if (body.executionMode !== undefined && body.executionMode !== 'chat' && body.executionMode !== 'work') {
+        sendJson(res, 400, { error: 'Execution mode must be Chat or Work.' }); return;
+      }
+      if (body.executionMode === 'chat' && body.browserCheck !== undefined) {
+        sendJson(res, 400, { error: 'Browser checks require Work.' }); return;
+      }
+      let managedRouteId: string | undefined, managedAccountId: string | undefined, managedPaymentId: string | undefined;
+      if (body.managedPaymentId !== undefined && (typeof body.managedPaymentId !== 'string'
+        || !/^[A-Za-z0-9_.:-]{1,160}$/.test(body.managedPaymentId) || body.managedRouteId === undefined)) {
+        sendJson(res, 400, { error: 'Select a valid Managed TEST funding source.' }); return;
+      }
+      if (body.managedRouteId !== undefined) {
+        if (!opts.managedAccount || body.executionMode !== 'chat' || body.continuation === true || typeof body.managedRouteId !== 'string') {
+          sendJson(res, 400, { error: 'Select an available Managed TEST route for a new Chat request.' }); return;
+        }
+        const managed = opts.managedAccount;
+        try {
+          const account = await managed.managedAccount();
+          managedAccountId = String(account.accountId);
+          const routes = await managed.routes(managedAccountId);
+          const route = routes.find(item => item.id === body.managedRouteId && item.qualification === 'test_fixture');
+          if (!route) throw new Error('Unknown fixture route');
+          managedRouteId = route.id;
+          if (typeof body.managedPaymentId === 'string') {
+            const funding = account.funding as { prepaid?: Array<{ paymentId: string }> } | undefined;
+            if (!funding?.prepaid?.some(item => item.paymentId === body.managedPaymentId)) throw new Error('Owned prepaid funding required.');
+            managedPaymentId = body.managedPaymentId;
+          }
+        } catch {
+          sendJson(res, 409, { error: 'The selected Managed TEST route is unavailable.' }); return;
+        }
+      }
+      const executionMode = body.executionMode === 'chat' ? 'chat' : 'work';
       const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : undefined;
       try {
         const attachmentIds = Array.isArray(body.attachmentIds)
@@ -2094,8 +2236,16 @@ export function startWorkbenchBridge(opts: WorkbenchBridgeOptions): Promise<Work
           ? `${message}\n\nWorkbench attachments (runtime-mediated local references):\n${attachments.map((item) => `- ${item.name}: ${item.path}`).join('\n')}`
           : message;
         const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined;
-        const result = opts.enqueue.enqueue({ message: durableMessage, sessionId, idempotencyKey,
+        const enqueue = () => opts.enqueue!.enqueue({ message: durableMessage, sessionId, idempotencyKey, managedRouteId, managedAccountId, managedPaymentId,
+          ...(executionMode === 'chat' ? { executionMode } : {}),
           ...(body.browserCheck !== undefined ? { browserCheck: body.browserCheck } : {}) });
+        if (body.continuation === true && (!opts.continuation || !sessionId || !idempotencyKey)) {
+          sendJson(res, 409, { error: 'Durable pending task is unavailable. Reload before sending.' }); return;
+        }
+        const result = body.continuation === true
+          ? opts.continuation!.admit({ sessionId: sessionId!, requestKey: idempotencyKey!, text: message,
+            attachmentIds, mode: executionMode }, enqueue)
+          : enqueue();
         sendJson(res, 202, {
           accepted: result.accepted,
           triggerEventId: result.triggerEventId,

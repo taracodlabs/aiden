@@ -10,7 +10,7 @@
  * migration, and the pure capture gate (verifier-ok + tool-success →
  * register; failed/unverified/non-file → skip).
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -27,11 +27,23 @@ import { runMigrations } from '../../../core/v4/daemon/db/migrations';
 let tmp: string;
 let db: Database.Database;
 let store: ArtifactStore;
+let schemaTemplate: Buffer;
+
+beforeAll(() => {
+  const schema = new Database(':memory:');
+  try {
+    runMigrations(schema);
+    schemaTemplate = schema.serialize();
+  } finally {
+    schema.close();
+  }
+});
 
 beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'aiden-artifacts-'));
-  db = new Database(path.join(tmp, 'daemon.db'));
-  runMigrations(db);
+  const databasePath = path.join(tmp, 'daemon.db');
+  await fs.writeFile(databasePath, schemaTemplate);
+  db = new Database(databasePath);
   store = createArtifactStore({ db, contentRoot: path.join(tmp, 'content'), sourceRoot: tmp });
 });
 

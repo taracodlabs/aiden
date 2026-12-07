@@ -11,6 +11,18 @@ const coreReadiness = {
 };
 
 describe('Workbench system readiness projection', () => {
+  it.each([{ accounts: [] }, { accounts: [{ status: 'revoked', health: 'healthy', providerId: 'composio' }] }, { accounts: [{ status: 'expired', health: 'expired', providerId: 'composio' }] }])('does not label an app provider ready without a usable account: %j', async ({ accounts }) => {
+    const authority = createSystemReadinessAuthority({ ...coreReadiness,
+      providers: async () => ({ providers: [], defaultSelection: null, sessionSelection: null }) as any,
+      coding: async () => ({ model: null, executable: null, ready: false }) as any,
+      apps: async () => ({ providers: [{ id: 'composio', label: 'Composio', health: 'healthy' }], accounts }),
+      browser: async () => ({ ready: false, detail: 'Optional', grantRequired: false }),
+      workspace: async () => ({ ready: true, detail: 'Available' }),
+      evidence: async () => ({ ready: true, detail: 'Available' }),
+      approvals: async () => ({ ready: true, detail: 'Available' }),
+    });
+    expect((await authority.snapshot()).items.find(item => item.id === 'apps')?.ready).toBe(false);
+  });
   it('aggregates truthful capability health without treating configuration as readiness', async () => {
     const authority = createSystemReadinessAuthority({
       ...coreReadiness,
@@ -63,6 +75,7 @@ describe('Workbench system readiness projection', () => {
         providers: [{
           id: 'groq', displayName: 'Groq', description: '', authKinds: ['api_key'], requiredFields: ['apiKey'],
           actions: ['test'], connectionState: 'ready', configured: true, healthy: true,
+          verification: { discovered: true, installed: null, configured: true, authenticated: true, compatible: true, ready: true, tested: true, modelId: 'model', checkedAt: new Date().toISOString() },
           models: [], currentModel: 'model', default: true,
         }],
       }),
@@ -98,6 +111,7 @@ describe('Workbench system readiness projection', () => {
         providers: [{
           id: 'groq', displayName: 'Groq', description: '', authKinds: ['api_key'], requiredFields: ['apiKey'],
           actions: ['test'], connectionState: 'ready', configured: true, healthy: true,
+          verification: { discovered: true, installed: null, configured: true, authenticated: true, compatible: true, ready: true, tested: true, modelId: 'model', checkedAt: new Date().toISOString() },
           models: [], currentModel: 'model', default: true,
         }],
       }),

@@ -28,6 +28,7 @@
  */
 
 export interface ResolvedDaemonModel {
+  reasoningEffort?: import('../../../../providers/v4/reasoningSelection').ReasoningEffort | null;
   provider: string;
   model:    string;
   /** Which leg of the chain provided the value. */

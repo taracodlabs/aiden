@@ -77,11 +77,41 @@ export function presentRuntimeDetail(detail: string | null | undefined, status?:
   return translated?.detail ?? (value || presentRuntimeStatus(status).detail);
 }
 
+const PROVIDER_FAILURE = /(?:^|\n)(?:\u26a0\s*)?(?:Provider(?:PhaseTimeout|RateLimit|Timeout)?Error:|Network failure calling|fetch failed)/i;
+
 export function presentAssistantContent(content: string): string {
-  if (/ProviderError|Network failure calling|fetch failed/i.test(content)) {
-    return 'Aiden could not reach the selected provider. Check the connection or provider in Settings, then try again.';
+  const failureAt = content.search(PROVIDER_FAILURE);
+  if (failureAt < 0) return content;
+  const detail = content.slice(failureAt);
+  const partial = content.slice(0, failureAt).trimEnd();
+  return [partial, describeProviderFailure(detail)].filter(Boolean).join('\n\n');
+}
+
+function describeProviderFailure(detail: string): string {
+  if (/insufficient_quota|quota (?:has been )?exhausted|out of credits|billing_hard_limit/i.test(detail)) {
+    return 'The selected provider allowance is exhausted. Check the account or choose another model in AI & Models.';
   }
-  return content;
+  if (/model_not_found|unsupported model|unknown (?:synthetic )?model|model .*not (?:installed|found|supported)/i.test(detail)) {
+    return 'The selected model is unavailable. Select an available model in AI & Models, then retry.';
+  }
+  if (/stream.*(?:incomplete|interrupt)|(?:incomplete|interrupt).*stream|malformed|invalid json|terminal (?:response|event|frame)|ended before/i.test(detail)) {
+    return 'The provider response was incomplete. Review any partial text before retrying.';
+  }
+  if (/timeout|timed out/i.test(detail)) return 'The selected provider timed out. Check that it is responding, then retry.';
+  const status = detail.match(/\brequest failed\s*\((\d{3})\)/i)?.[1];
+  if (status === '401' || status === '403' || /invalid_api_key|invalid api key|unauthenticated|unauthorized/i.test(detail)) {
+    return 'The selected provider rejected its credentials. Check or reconnect the account in AI & Models.';
+  }
+  if (status === '429' || /rate.limit|too many requests/i.test(detail)) {
+    return 'The selected provider is rate-limiting requests. Wait briefly, then retry.';
+  }
+  if (/context[ _]window|context[ _]length/i.test(detail)) {
+    return 'This request exceeds the selected model context window. Shorten the request or reduce attached context, then retry.';
+  }
+  if (status === '413' || /payload too large|request body too large/i.test(detail)) {
+    return 'The provider rejected the request size. Reduce large attachments and retry.';
+  }
+  return 'Aiden could not reach the selected provider. Check the connection or provider in Settings, then try again.';
 }
 
 export function presentResult(input: {

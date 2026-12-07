@@ -130,6 +130,45 @@ describe('createSessionLister — readable labels, never raw ids', () => {
     db.close();
   });
 
+  it('shows only the current root and preserves unscoped legacy history', () => {
+    const sessions = new SessionStore(':memory:');
+    const db = new Database(':memory:');
+    try {
+      runMigrations(db);
+      const now = Date.now();
+      db.prepare(`INSERT INTO daemon_instances
+        (instance_id,pid,hostname,started_at,last_heartbeat,version)
+        VALUES ('scope-test',1,'localhost',?,?,'4.21.0')`).run(now, now);
+      const jobs = createJobEngine({ db });
+      const rootA = path.resolve('project-a');
+      const rootB = path.resolve('project-b');
+      const a = sessions.createSession({ title: 'Project A' });
+      const b = sessions.createSession({ title: 'Project B' });
+      const mixed = sessions.createSession({ title: 'Mixed ownership' });
+      const legacy = sessions.createSession({ title: 'Legacy history' });
+      const admit = (sessionId: string, workspaceId: string, key: string) => jobs.submitJob({
+        entryPoint: 'workbench', source: 'test', sessionId, workspaceId,
+        instanceId: 'scope-test', idempotencyNamespace: 'workspace-history',
+        idempotencyKey: key, requestFingerprint: key, goal: 'Owned project task',
+      });
+      const jobA = admit(a.id, rootA, 'a');
+      const jobB = admit(b.id, rootB, 'b');
+      admit(mixed.id, rootA, 'mixed-a');
+      admit(mixed.id, rootB, 'mixed-b');
+
+      const viewA = createSessionLister(sessions, 40, jobs, rootA).listSessions();
+      const viewB = createSessionLister(sessions, 40, jobs, rootB).listSessions();
+      expect(viewA.map(({ id }) => id).sort()).toEqual([a.id, legacy.id].sort());
+      expect(viewB.map(({ id }) => id).sort()).toEqual([b.id, legacy.id].sort());
+      expect(viewA.find(({ id }) => id === a.id)).toMatchObject({ jobId: jobA.jobId, attemptId: jobA.attemptId });
+      expect(viewB.find(({ id }) => id === b.id)).toMatchObject({ jobId: jobB.jobId, attemptId: jobB.attemptId });
+      expect(createSessionLister(sessions, 40, jobs).listSessions()).toHaveLength(4);
+    } finally {
+      sessions.close();
+      db.close();
+    }
+  });
+
   it('rebuilds completed-history identity from durable state after stores reopen', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aiden-completed-history-'));
     const sessionsPath = path.join(root, 'sessions.db');

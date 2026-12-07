@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Aiden</title>
@@ -22,16 +23,7 @@
   .logo {
     width: 68px;
     height: 68px;
-    background: #f97316;
     border-radius: 16px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: monospace;
-    font-size: 28px;
-    font-weight: 900;
-    color: #000;
-    letter-spacing: -1px;
   }
   h1 {
     font-size: 26px;
@@ -52,7 +44,7 @@
     width: 36px;
     height: 36px;
     border: 3px solid #1e1e1e;
-    border-top-color: #f97316;
+    border-top-color: #ff392e;
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }
@@ -85,26 +77,15 @@
 </style>
 </head>
 <body>
-  <div class="logo">A/</div>
+  <img class="logo" src="../assets/icon.png" alt="">
   <h1>Aiden</h1>
   <div class="spinner" id="spinner"></div>
-  <div id="status">Starting up...</div>
+  <div id="status">Starting Workbench…</div>
   <div class="error-box" id="errorBox">
     <div class="error-title">Startup failed</div>
     <div class="error-msg" id="errorMsg"></div>
   </div>
   <div class="log-hint" id="logHint"></div>
 
-  <script>
-    function setStatus(msg) {
-      document.getElementById('status').textContent = msg;
-    }
-    function showError(msg, logPath) {
-      document.getElementById('spinner').style.display = 'none';
-      document.getElementById('errorBox').classList.add('visible');
-      document.getElementById('errorMsg').textContent = msg;
-      if (logPath) document.getElementById('logHint').textContent = 'Log: ' + logPath;
-    }
-  </script>
 </body>
 </html>

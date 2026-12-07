@@ -917,7 +917,12 @@ export function bootstrapDaemon(opts: BootstrapOptions = {}): DaemonBootstrapHan
         log(imported.errors.length > 0 ? 'warn' : 'info',
           `[automations] legacy import imported=${imported.imported} existing=${imported.existing} skipped=${imported.skipped}`);
       }
-      const automationScheduler = createAutomationScheduler({ db, triggerBus, maxPerScan: 100 });
+      const automationScheduler = createAutomationScheduler({
+        db, triggerBus, maxPerScan: 100,
+        onExpiredOneShot: ({ automationId, scheduledFor, latenessMs }) => {
+          log('warn', `[automations] One-shot ${automationId} due at ${scheduledFor} expired after ${latenessMs} ms; no Job was dispatched.`);
+        },
+      });
       const scan = (): void => {
         try { automationScheduler.scanDue(); }
         catch (error) { log('error', `[automations] due scan failed: ${error instanceof Error ? error.message : String(error)}`); }

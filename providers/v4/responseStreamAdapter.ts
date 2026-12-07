@@ -93,6 +93,7 @@ export function extractResponseAccountId(
 }
 
 export interface ResponseStreamAdapterOptions {
+  reasoningEffort?: import('./reasoningSelection').ReasoningEffort | null;
   /** No trailing slash. Default `https://api.openai.com/v1`. */
   baseUrl?:       string;
   apiKey:         string;
@@ -222,7 +223,10 @@ export class ResponseStreamAdapter implements ProviderAdapter {
   private readonly usesStreamingBackend: boolean;
   private readonly accountId:    string | null;
 
+  private readonly reasoningEffort: import('./reasoningSelection').ReasoningEffort | null;
+
   constructor(opts: ResponseStreamAdapterOptions) {
+    this.reasoningEffort = opts.reasoningEffort ?? null;
     const baseUrl     = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.endpoint     = `${baseUrl}/responses`;
     this.apiKey       = opts.apiKey;
@@ -334,6 +338,7 @@ export class ResponseStreamAdapter implements ProviderAdapter {
       body.stream = true;
     }
     if (input.extraBody) Object.assign(body, input.extraBody);
+    if (this.reasoningEffort) body.reasoning = { effort: this.reasoningEffort };
     return body;
   }
 

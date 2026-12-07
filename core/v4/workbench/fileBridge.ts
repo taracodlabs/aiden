@@ -5,7 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import type { Artifact, ArtifactStore } from '../daemon/artifactStore';
 
@@ -75,13 +75,25 @@ export function createWorkbenchFileBridge(options: {
   root: string;
   artifacts?: Pick<ArtifactStore, 'get' | 'listRecent'> & Partial<Pick<ArtifactStore, 'readContent'>>;
   artifactCwd?: string;
+  artifactWorkspace?: (artifact: Artifact) => string | null;
   maxAttachmentBytes?: number;
   maxArtifactBytes?: number;
 }): WorkbenchFileBridge {
   const attachmentRoot = path.resolve(options.root, 'attachments');
+  const attachmentScope = createHash('sha256').update(path.resolve(options.artifactCwd ?? options.root)).digest('hex');
   const maxAttachmentBytes = Math.max(1, options.maxAttachmentBytes ?? DEFAULT_ATTACHMENT_LIMIT);
   const maxArtifactBytes = Math.max(1, options.maxArtifactBytes ?? DEFAULT_ARTIFACT_LIMIT);
-  const attachments = new Map<string, WorkbenchAttachment>();
+  const workspace = path.resolve(options.artifactCwd ?? process.cwd());
+  const normalizeWorkspace = (root: string) => {
+    const absolute = path.resolve(root);
+    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+  };
+  const activeWorkspace = normalizeWorkspace(workspace);
+  const canReadArtifact = (artifact: Artifact) => {
+    if (!options.artifactWorkspace) return true;
+    const owner = options.artifactWorkspace(artifact);
+    return owner !== null && normalizeWorkspace(owner) === activeWorkspace;
+  };
   fs.mkdirSync(attachmentRoot, { recursive: true });
 
   return {
@@ -100,27 +112,49 @@ export function createWorkbenchFileBridge(options: {
         size: input.bytes.length,
         path: file,
       };
-      attachments.set(id, attachment);
+      // The bytes already live in Aiden's owned upload directory. Persist only
+      // their opaque identity and bounded metadata, never an arbitrary source path.
+      fs.writeFileSync(path.join(attachmentRoot, `${id}.json`), JSON.stringify({
+        id, scope: attachmentScope, name, mime: attachment.mime, size: attachment.size, file: path.basename(file),
+        sha256: createHash('sha256').update(input.bytes).digest('hex'),
+      }), { flag: 'wx', mode: 0o600 });
       return attachment;
     },
     resolveAttachments(ids) {
       const unique = [...new Set(ids)];
       return unique.map((id) => {
-        const attachment = attachments.get(id);
-        if (!attachment) throw new Error(`unknown attachment: ${id}`);
-        return attachment;
+        try {
+          if (!/^attachment_[a-f0-9]{24}$/.test(id)) throw new Error();
+          const manifest = path.join(attachmentRoot, `${id}.json`);
+          const manifestStat = fs.lstatSync(manifest);
+          if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || manifestStat.size > 4096) throw new Error();
+          const record = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+          if (record.id !== id || record.scope !== attachmentScope || typeof record.file !== 'string' || /[\\/]/.test(record.file)
+            || !/^[a-f0-9]{16}-/.test(record.file) || path.basename(record.file) !== record.file
+            || typeof record.name !== 'string' || safeName(record.name) !== record.name
+            || record.file.slice(17) !== record.name
+            || typeof record.mime !== 'string' || record.mime.length > 120
+            || !Number.isSafeInteger(record.size) || record.size < 0 || record.size > maxAttachmentBytes
+            || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) throw new Error();
+          const file = path.join(attachmentRoot, record.file), stat = fs.lstatSync(file);
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== record.size
+            || !isInside(fs.realpathSync(attachmentRoot), fs.realpathSync(file))) throw new Error();
+          const bytes = fs.readFileSync(file);
+          if (bytes.length !== record.size || createHash('sha256').update(bytes).digest('hex') !== record.sha256) throw new Error();
+          return { id, name: record.name, mime: record.mime, size: record.size, path: file };
+        } catch { throw new Error(`unknown attachment or unavailable verified bytes: ${id}`); }
       });
     },
     listArtifacts(input) {
       if (!options.artifacts) return [];
       const limit = Math.max(1, Math.min(input.limit ?? 50, 200));
       return options.artifacts.listRecent({ sessionId: input.sessionId, limit: 500 })
-        .filter((artifact) => input.runId === undefined || artifact.runId === input.runId)
+        .filter((artifact) => (input.runId === undefined || artifact.runId === input.runId) && canReadArtifact(artifact))
         .slice(0, limit);
     },
     readArtifact(id) {
       const artifact = options.artifacts?.get(id);
-      if (!artifact || artifact.kind !== 'file') return null;
+      if (!artifact || artifact.kind !== 'file' || !canReadArtifact(artifact)) return null;
       const archived = options.artifacts?.readContent?.(id);
       if (archived) {
         if (!Buffer.isBuffer(archived.bytes) || archived.bytes.length > maxArtifactBytes) return null;
@@ -131,7 +165,6 @@ export function createWorkbenchFileBridge(options: {
           : Buffer.from(archived.bytes);
         return { id: artifact.id, name, mime, bytes };
       }
-      const workspace = path.resolve(options.artifactCwd ?? process.cwd());
       const candidate = path.resolve(workspace, artifact.path);
       let stat: fs.Stats;
       try { stat = fs.lstatSync(candidate); } catch { return null; }

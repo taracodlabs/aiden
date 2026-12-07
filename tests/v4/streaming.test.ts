@@ -524,7 +524,6 @@ describe('FallbackAdapter.callStream', () => {
       },
       async *callStream(): AsyncGenerator<StreamEvent, void, void> {
         throw new ProviderRateLimitError('groq', 'tpm');
-        yield undefined as never;
       },
     };
     const slot2Adapter: ProviderAdapter = {

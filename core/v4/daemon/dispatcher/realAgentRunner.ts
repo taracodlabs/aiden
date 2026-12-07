@@ -123,6 +123,7 @@ import {
   type ReadOnlyWorkerProviderResolver,
 } from '../../worker/readOnlyRepositoryWorker';
 import type { RecoverExternalCodingSessionRequest, RecoveredExternalCodingSession } from '../../coding/recovery';
+import { boundedChatHistory, readConversationExecution } from '../../conversationExecution';
 import type { AutomationDeliverySpec, ScriptSpec } from '../../automation/types';
 
 // ── Public types ───────────────────────────────────────────────────────────
@@ -149,7 +150,11 @@ import type { AutomationDeliverySpec, ScriptSpec } from '../../automation/types'
  */
 export type AgentBuilder = ((input: {
   sessionId:        string;
+  executionMode?: 'chat' | 'work';
+  requireBoundProvider?: boolean;
   resolvedModel:    ResolvedDaemonModel;
+  managedAccountId?: string;
+  managedPaymentId?: string;
   approvalPolicy:   DaemonApprovalPolicy;
   approvalMode:     'policy' | 'always';
   approvalCallbacks: ReturnType<typeof buildDaemonApprovalCallbacks>;
@@ -232,6 +237,7 @@ export interface CreateRealAgentRunnerOptions {
   /** The outer durable lifecycle projects the final assistant reply only after
    * canonical parent/child settlement has been reconciled. */
   deferAssistantProjection?: boolean;
+  conversationExecutionMode?: 'chat' | 'work';
 }
 
 const RUN_EVENT_INLINE_BYTES = 4096;
@@ -338,14 +344,22 @@ export function createRealAgentRunner(
       // ── 2: resolve model from chain ───────────────────────────────────
       const triggerSpec = readTriggerSpec(opts.db, input.triggerContext.triggerId);
       const admittedBinding = readTriggerEventModelBinding(opts.db, input.triggerEventId);
+      const scheduled = durableJobId ? (opts.db.prepare(
+        'SELECT r.spec_json,d.commercial_context FROM automation_occurrences o JOIN automation_revisions r ON r.revision_id=o.revision_id JOIN automation_definitions d ON d.automation_id=o.automation_id WHERE o.job_id=?',
+      ).get(durableJobId) as { spec_json: string; commercial_context: string } | undefined) : undefined;
+      const managedTest = scheduled ? (JSON.parse(scheduled.spec_json) as import('../../automation/types').AutomationRevisionSpec).managedTest : undefined;
+      if (scheduled?.commercial_context === 'managed-test' && !managedTest) throw new Error('Managed TEST schedule binding unavailable.');
       const resolved = resolveDaemonModel({
         triggerSpec: {
-          provider: admittedBinding?.provider ?? triggerSpec?.provider ?? null,
-          model:    admittedBinding?.model ?? triggerSpec?.model ?? null,
+          provider: managedTest ? 'aiden-managed' : admittedBinding?.provider ?? triggerSpec?.provider ?? null,
+          model:    managedTest?.routeId ?? admittedBinding?.model ?? triggerSpec?.model ?? null,
         },
         envOverride: process.env[ENV_DAEMON_MODEL],
         persistedDefault: opts.persistedDefault ?? { provider: '', model: '' },
       });
+
+      // An existing Job pins provider default even if a later selection changes.
+      if (admittedBinding) resolved.reasoningEffort = admittedBinding.reasoningEffort ?? null;
 
       // ── 3: approval callbacks ─────────────────────────────────────────
       const approvalPolicy: DaemonApprovalPolicy =
@@ -433,8 +447,11 @@ export function createRealAgentRunner(
         opts.sessionStore.ensureSession(input.sessionId, title ? { title } : {});
       }
       const durableHistory = loadDurableHistory(opts.sessionStore, input);
-      const history: Message[] = durableHistory.messages;
-      if (durableHistory.resumePendingToolCallIds.length > 0 && durableJobId) {
+      const executionMode = managedTest ? 'chat' : durableJobId && opts.jobEngine
+        ? readConversationExecution(opts.jobEngine, durableJobId) ?? 'work' : opts.conversationExecutionMode ?? 'work';
+      const chatOnly = executionMode === 'chat';
+      const history: Message[] = chatOnly ? boundedChatHistory(durableHistory.messages, input.initialMessage) : durableHistory.messages;
+      if (!chatOnly && durableHistory.resumePendingToolCallIds.length > 0 && durableJobId) {
         bindResumableDurableToolCalls(durableHistory.resumePendingToolCallIds);
       }
 
@@ -444,7 +461,11 @@ export function createRealAgentRunner(
       try {
         agent = await opts.agentBuilder({
           sessionId:        input.sessionId,
+          executionMode,
+          requireBoundProvider: admittedBinding !== null && admittedBinding !== undefined,
           resolvedModel:    resolved,
+          managedAccountId: managedTest?.accountId ?? admittedBinding?.managedAccountId,
+          managedPaymentId: managedTest ? undefined : admittedBinding?.managedPaymentId,
           approvalPolicy,
           approvalMode:     input.automationApprovalMode ?? 'policy',
           approvalCallbacks,
@@ -489,6 +510,17 @@ export function createRealAgentRunner(
       // ── 8: invoke runConversation ─────────────────────────────────────
       let result: AidenAgentResult | null = null;
       let invocationError: string | null = null;
+      let streamed = '';
+      let lastFlush = -Infinity;
+      const flushChat = () => {
+        if (!streamed) return;
+        for (const text of assistantReplyEventChunks(streamed)) {
+          opts.runStore.emitEventRich({ runId, category: 'assistant', kind: 'assistant.stream', name: 'assistant_stream', sessionId: input.sessionId,
+            payload: { text }, visibility: 'user', source: 'daemon' });
+        }
+        streamed = '';
+        lastFlush = now();
+      };
       // v4.13 Gap 4 — the model's own done-declaration (ui_task_done
       // status) feeds the verify-before-done gate below, same as the REPL.
       let declaredTaskStatus: string | null = null;
@@ -512,7 +544,12 @@ export function createRealAgentRunner(
           runId,
           entryPoint: 'daemon',
           signal: invocationSignal,
-          resumePendingToolCallIds: durableHistory.resumePendingToolCallIds,
+          ...(chatOnly ? { stream: true, onDelta: (text: string) => {
+            if (invocationSignal.aborted) return;
+            streamed += text;
+            if (now() - lastFlush >= 40 || streamed.length >= 2000) flushChat();
+          } } : {}),
+          resumePendingToolCallIds: chatOnly ? [] : durableHistory.resumePendingToolCallIds,
           onConversationCheckpoint: (messages) => {
             persistDurableConversationCheckpoint(
               opts.sessionStore,
@@ -583,6 +620,8 @@ export function createRealAgentRunner(
         if (e instanceof Error && e.name === 'PhysicalCancellationUnverifiedError') throw e;
         invocationError = e instanceof Error ? (e.stack ?? e.message) : String(e);
         log('error', `[real-runner] runConversation threw eventId=${input.triggerEventId}: ${invocationError.slice(0, 500)}`);
+      } finally {
+        flushChat();
       }
 
       if (pausedAtBoundary) {
@@ -890,6 +929,10 @@ function projectDurableAssistantReply(
 ): void {
   if (!finalReply.trim()) return;
   try {
+    if (runStore.listEvents(runId).some(event => event.name === 'assistant_stream')) {
+      runStore.emitEventRich({ runId, category: 'assistant', kind: 'assistant.reset', name: 'assistant_reset',
+        sessionId: input.sessionId, payload: {}, visibility: 'user', source: 'daemon' });
+    }
     for (const text of assistantReplyEventChunks(finalReply)) {
       runStore.emitEventRich({
         runId,
@@ -1309,6 +1352,7 @@ async function invokeDurableDaemon(
           artifactStore: undefined,
           artifactCandidateSink: (entries) => { artifactCandidates = entries; },
           deferAssistantProjection: true,
+          conversationExecutionMode: readConversationExecution(opts.jobEngine, handle.jobId) ?? 'work',
           jobControlAuthority: jobControls,
           executionSignal: handle.signal,
           agentBuilder: (builderInput) => opts.agentBuilder({
@@ -1426,7 +1470,10 @@ function registerArtifacts(
 /** Exact Workbench/session binding captured before Job admission. This is read
  * from the immutable trigger event, never from mutable browser state. */
 export function readTriggerEventModelBinding(db: Db, triggerEventId: number): {
+  reasoningEffort?: import('../../../../providers/v4/reasoningSelection').ReasoningEffort | null;
   provider: string;
+  managedAccountId?: string;
+  managedPaymentId?: string;
   model: string;
 } | null {
   try {
@@ -1439,7 +1486,12 @@ export function readTriggerEventModelBinding(db: Db, triggerEventId: number): {
       : null;
     const provider = typeof binding?.provider === 'string' ? binding.provider.trim() : '';
     const model = typeof binding?.model === 'string' ? binding.model.trim() : '';
-    return provider && model ? { provider, model } : null;
+    return provider && model ? {
+      provider, model,
+      ...(provider === 'aiden-managed' && typeof binding?.managedAccountId === 'string' ? { managedAccountId: binding.managedAccountId } : {}),
+      ...(provider === 'aiden-managed' && typeof binding?.managedPaymentId === 'string' ? { managedPaymentId: binding.managedPaymentId } : {}),
+      ...(binding?.reasoningEffort !== undefined ? { reasoningEffort: binding.reasoningEffort as import('../../../../providers/v4/reasoningSelection').ReasoningEffort | null } : {}),
+    } : null;
   } catch {
     return null;
   }

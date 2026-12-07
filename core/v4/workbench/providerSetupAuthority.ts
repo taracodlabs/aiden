@@ -15,6 +15,7 @@ import { loadTokens } from '../auth/tokenStore';
 import type { RuntimeResolver, ConfigProvider } from '../../../providers/v4/runtimeResolver';
 import type { ProviderRegistryEntry } from '../../../providers/v4/registry';
 import type { ModelEntry } from '../../../providers/v4/modelCatalog';
+import { reasoningLevels, readReasoningEffort, validateReasoningEffort, type ReasoningEffort } from '../../../providers/v4/reasoningSelection';
 import {
   runRuntimeReadinessTransaction,
   readinessMatchesRuntime,
@@ -46,6 +47,7 @@ export interface ProviderSetupSecretAuthority {
 }
 
 export interface WorkbenchProviderModel {
+  reasoningLevels?: readonly ReasoningEffort[];
   id: string;
   displayName: string;
   contextLength?: number;
@@ -53,6 +55,7 @@ export interface WorkbenchProviderModel {
   supportsVision?: boolean;
   supportsReasoning?: boolean;
   available: boolean;
+  catalogueStatus?: 'unverified' | 'listed' | 'not_listed';
 }
 
 export interface WorkbenchProviderProjection {
@@ -75,8 +78,8 @@ export interface WorkbenchProviderProjection {
 
 export interface WorkbenchProviderSnapshot {
   providers: WorkbenchProviderProjection[];
-  defaultSelection: { providerId: string; modelId: string } | null;
-  sessionSelection: { sessionId: string; providerId: string; modelId: string } | null;
+  defaultSelection: { providerId: string; modelId: string; reasoningEffort?: ReasoningEffort } | null;
+  sessionSelection: { sessionId: string; providerId: string; modelId: string; reasoningEffort?: ReasoningEffort } | null;
   secretStorage: { backend: string; available: boolean; protectedByOs: boolean; detail: string };
 }
 
@@ -84,7 +87,7 @@ export interface WorkbenchAuthSession {
   authSessionId: string;
   providerId: string;
   method: 'oauth' | 'device_code';
-  state: 'starting' | 'waiting_for_user' | 'connected' | 'failed' | 'expired';
+  state: 'starting' | 'waiting_for_user' | 'connected' | 'failed' | 'expired' | 'denied' | 'cancelled';
   createdAt: number;
   expiresAt: number;
   verificationUri?: string;
@@ -95,8 +98,8 @@ export interface WorkbenchAuthSession {
 
 interface SessionBindingStore {
   ensureSession(id: string, options?: { providerId?: string; modelId?: string }): unknown;
-  getSession(id: string): { providerId: string | null; modelId: string | null } | null;
-  updateSession(id: string, updates: { providerId?: string | null; modelId?: string | null }): void;
+  getSession(id: string): { providerId: string | null; modelId: string | null; metadata?: Record<string, unknown> } | null;
+  updateSession(id: string, updates: { providerId?: string | null; modelId?: string | null; metadata?: Record<string, unknown> }): void;
 }
 
 type ReadinessProbe = (input: {
@@ -116,10 +119,11 @@ export interface WorkbenchProviderSetupAuthority {
   disconnect(providerId: string): Promise<WorkbenchProviderProjection>;
   test(input: { providerId: string; modelId: string; credential?: string; signal?: AbortSignal }): Promise<WorkbenchProviderProjection>;
   refreshModels(providerId: string): Promise<WorkbenchProviderProjection>;
-  setSessionModel(input: { sessionId: string; providerId: string; modelId: string }): Promise<{ sessionId: string; providerId: string; modelId: string }>;
-  setDefaultModel(input: { providerId: string; modelId: string }): Promise<{ providerId: string; modelId: string }>;
+  setSessionModel(input: { sessionId: string; providerId: string; modelId: string; reasoningEffort?: unknown }): Promise<{ sessionId: string; providerId: string; modelId: string }>;
+  setDefaultModel(input: { providerId: string; modelId: string; reasoningEffort?: unknown }): Promise<{ providerId: string; modelId: string }>;
   startOAuth(providerId: string): Promise<WorkbenchAuthSession>;
   authSession(authSessionId: string): WorkbenchAuthSession | null;
+  cancelOAuth?(authSessionId: string): WorkbenchAuthSession | null;
 }
 
 const CREDENTIAL_HANDLE_KEY = (providerId: string) => `providers.${providerId}.credentialHandle`;
@@ -144,7 +148,9 @@ function actions(entry: ProviderRegistryEntry): ProviderSetupAction[] {
 }
 
 function projectModel(model: ModelEntry): WorkbenchProviderModel {
+  const levels = reasoningLevels(model.providerId, model.id);
   return {
+    ...(levels.length ? { reasoningLevels: levels } : {}),
     id: model.id,
     displayName: model.displayName,
     contextLength: model.contextLength,
@@ -204,7 +210,15 @@ export function createWorkbenchProviderSetupAuthority(options: {
   const idFactory = options.idFactory ?? randomUUID;
   const probe = options.probe ?? (runRuntimeReadinessTransaction as unknown as ReadinessProbe);
   const authSessions = new Map<string, WorkbenchAuthSession>();
+  const pendingAuth = new Map<string, AbortController>();
+  function finishAuth(session: WorkbenchAuthSession, state: WorkbenchAuthSession['state'], detail?: string) {
+    session.state = state;
+    session.detail = detail;
+    delete session.userCode;
+    delete session.verificationUri;
+  }
   const localModels = new Map<string, ModelEntry[]>();
+  const officialModels = new Map<string, Set<string>>();
 
   const entry = (providerId: string): ProviderRegistryEntry => {
     const found = options.resolver.listProviders().find((provider) => provider.id === providerId);
@@ -278,7 +292,15 @@ export function createWorkbenchProviderSetupAuthority(options: {
       healthy,
       ...(hint ? { credentialHint: hint } : {}),
       ...(oauth?.account ? { account: oauth.account } : {}),
-      models: models(providerId).map(projectModel),
+      models: models(providerId).map(model => {
+        const listing = officialModels.get(providerId);
+        return {
+          ...projectModel(model),
+          ...(providerId === 'anthropic' || providerId === 'openai'
+            ? { catalogueStatus: listing ? (listing.has(model.id) ? 'listed' as const : 'not_listed' as const) : 'unverified' as const }
+            : {}),
+        };
+      }),
       currentModel,
       default: defaultProvider === providerId,
       ...(readinessIsStale
@@ -297,6 +319,7 @@ export function createWorkbenchProviderSetupAuthority(options: {
     const credential = input.credential.trim();
     if (!credential || credential.length > 256_000) throw new Error('API key is required');
     const current = options.config.get(CREDENTIAL_HANDLE_KEY(provider.id));
+    officialModels.delete(provider.id);
     if (current) await options.secrets.replace(current, credential, options.secretScope);
     else {
       const handle = await options.secrets.create({
@@ -343,13 +366,17 @@ export function createWorkbenchProviderSetupAuthority(options: {
       const defaultProvider = options.config.get('model.provider');
       const defaultModel = options.config.get('model.modelId');
       const session = sessionId && options.sessionStore ? options.sessionStore.getSession(sessionId) : null;
+      const defaultEffort = defaultProvider && defaultModel
+        ? readReasoningEffort(defaultProvider, defaultModel, options.config.getValue('model.reasoningEffort')) : null;
+      const sessionEffort = session?.providerId && session.modelId
+        ? readReasoningEffort(session.providerId, session.modelId, session.metadata?.reasoningEffort) : null;
       return {
         providers: await Promise.all(options.resolver.listProviders().map((provider) => project(provider.id))),
         defaultSelection: defaultProvider && defaultModel
-          ? { providerId: defaultProvider, modelId: defaultModel }
+          ? { providerId: defaultProvider, modelId: defaultModel, ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}) }
           : null,
         sessionSelection: sessionId && session?.providerId && session.modelId
-          ? { sessionId, providerId: session.providerId, modelId: session.modelId }
+          ? { sessionId, providerId: session.providerId, modelId: session.modelId, ...(sessionEffort ? { reasoningEffort: sessionEffort } : {}) }
           : null,
         secretStorage: options.secrets.backendHealth(),
       };
@@ -358,6 +385,7 @@ export function createWorkbenchProviderSetupAuthority(options: {
     replaceCredential: connectApiKey,
     async disconnect(providerId) {
       const provider = entry(providerId);
+      officialModels.delete(providerId);
       if (provider.oauth && options.oauthRegistry) {
         await options.oauthRegistry.runtimeFor(provider.oauth.providerId, options.paths)?.logout();
       }
@@ -372,8 +400,20 @@ export function createWorkbenchProviderSetupAuthority(options: {
     test,
     async refreshModels(providerId) {
       const provider = entry(providerId);
+      if (providerId === 'openai' || providerId === 'anthropic') {
+        const model = models(providerId).find(item => item.isDefault);
+        if (!model) throw new Error('No first-party catalogue baseline is available');
+        officialModels.delete(providerId);
+        const found = await options.resolver.listOfficialAccountModels({
+          providerId, modelId: model.id, config: options.config, paths: options.paths,
+        });
+        officialModels.set(providerId, found);
+      }
       if (provider.apiMode === 'ollama_prompt_tools') {
-        const inventory = await options.resolver.getLocalModelInventory({ forceRefresh: true });
+        const inventory = await options.resolver.getLocalModelInventory({
+          baseUrl: options.config.get('providers.ollama.baseUrl') ?? undefined,
+          forceRefresh: true,
+        });
         if (inventory.source === 'live') {
           localModels.set(providerId, inventory.models.map((model) => ({
             id: model.id,
@@ -390,26 +430,50 @@ export function createWorkbenchProviderSetupAuthority(options: {
       }
       return project(providerId);
     },
-    async setSessionModel(input) {
-      if (!input.sessionId.trim()) throw new Error('Session identity is required');
-      await requireModel(input.providerId, input.modelId);
+    async setSessionModel({ sessionId, providerId, modelId, reasoningEffort }) {
+      if (!sessionId.trim()) throw new Error('Session identity is required');
+      const effort = validateReasoningEffort(providerId, modelId, reasoningEffort);
+      await requireModel(providerId, modelId);
       if (!options.sessionStore) throw new Error('Durable session model switching is unavailable');
-      options.sessionStore.ensureSession(input.sessionId);
-      options.sessionStore.updateSession(input.sessionId, { providerId: input.providerId, modelId: input.modelId });
-      return { ...input };
+      options.sessionStore.ensureSession(sessionId);
+      const current = options.sessionStore.getSession(sessionId);
+      const unchangedModel = current?.providerId === providerId && current.modelId === modelId;
+      const metadata = { ...current?.metadata };
+      if (reasoningEffort !== undefined || !unchangedModel) {
+        if (effort) metadata.reasoningEffort = effort;
+        else delete metadata.reasoningEffort;
+      }
+      options.sessionStore.updateSession(sessionId, { providerId, modelId, metadata });
+      return { sessionId, providerId, modelId };
     },
-    async setDefaultModel(input) {
-      await requireModel(input.providerId, input.modelId);
-      options.config.set('model.provider', input.providerId);
-      options.config.set('model.modelId', input.modelId);
+    async setDefaultModel({ providerId, modelId, reasoningEffort }) {
+      const effort = validateReasoningEffort(providerId, modelId, reasoningEffort);
+      await requireModel(providerId, modelId);
+      const unchangedModel = options.config.get('model.provider') === providerId
+        && options.config.get('model.modelId') === modelId;
+      options.config.set('model.provider', providerId);
+      options.config.set('model.modelId', modelId);
+      if (effort || (!unchangedModel && options.config.getValue('model.reasoningEffort') != null)
+        || reasoningEffort === null) {
+        options.config.set('model.reasoningEffort', effort);
+      }
       await options.config.save();
-      return { ...input };
+      return { providerId, modelId };
     },
     async startOAuth(providerId) {
       const provider = entry(providerId);
       const oauth = provider.oauth && options.oauthRegistry?.runtimeFor(provider.oauth.providerId, options.paths);
       if (!provider.oauth || !oauth) throw new Error(`${provider.displayName} has no available Workbench OAuth flow`);
       const createdAt = now();
+      for (const [id, prior] of authSessions) {
+        if (prior.expiresAt <= createdAt && pendingAuth.has(id)) {
+          finishAuth(prior, 'expired');
+          pendingAuth.get(id)?.abort();
+        }
+        if (prior.expiresAt + 60_000 <= createdAt && !pendingAuth.has(id)) authSessions.delete(id);
+        if (prior.providerId === providerId && (prior.state === 'starting' || prior.state === 'waiting_for_user')) return { ...prior };
+      }
+      if (authSessions.size >= 64) throw new Error('Too many sign-in attempts. Try again shortly.');
       const authSessionId = `auth_${idFactory().replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)}`;
       const session: WorkbenchAuthSession = {
         authSessionId,
@@ -420,19 +484,29 @@ export function createWorkbenchProviderSetupAuthority(options: {
         expiresAt: createdAt + 15 * 60_000,
       };
       authSessions.set(authSessionId, session);
-      const update = (next: Partial<WorkbenchAuthSession>) => Object.assign(session, next);
+      const controller = new AbortController();
+      pendingAuth.set(authSessionId, controller);
+      const allowedUrl = 'https://auth.openai.com/codex/device';
+      const sleep = (ms: number) => import('node:timers/promises').then(timers => timers.setTimeout(ms, undefined, { signal: controller.signal }));
       void oauth.login({
-        log(line) {
-          const code = /^\s*│\s*([A-Z0-9-]{4,})\s*│\s*$/.exec(line)?.[1];
-          if (code) update({ userCode: code, state: 'waiting_for_user' });
+        signal: controller.signal,
+        onTokensAccepted() { pendingAuth.delete(authSessionId); },
+        log() { /* OAuth messages never enter the Workbench logs. */ },
+        onAuthorization({ url, userCode, expiresAt }) {
+          controller.signal.throwIfAborted();
+          if (session.method !== 'device_code' || url !== allowedUrl || !userCode || !/^[A-Z0-9-]{4,32}$/.test(userCode)) {
+            throw new Error('Provider sign-in instructions could not be validated');
+          }
+          Object.assign(session, { verificationUri: url, userCode, expiresAt: Math.min(session.expiresAt, expiresAt), state: 'waiting_for_user' });
         },
         async openBrowser(url) {
-          update({ verificationUri: url, state: 'waiting_for_user' });
-          await options.openBrowser?.(url);
+          controller.signal.throwIfAborted();
+          if (session.method === 'device_code' && url === session.verificationUri) await options.openBrowser?.(url);
         },
         async prompt() { throw new Error('This OAuth flow requires an interactive browser response'); },
-        async sleep(ms) { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
+        sleep,
       }).then(async (tokens) => {
+        controller.signal.throwIfAborted();
         const selectedModel = options.config.get('model.provider') === providerId
           ? options.config.get('model.modelId')
           : models(providerId).find((model) => model.isDefault)?.id ?? models(providerId)[0]?.id;
@@ -441,17 +515,33 @@ export function createWorkbenchProviderSetupAuthority(options: {
         if (!projection.healthy) {
           throw new Error(projection.detail ?? 'Runtime readiness verification did not complete');
         }
-        update({ state: 'connected', ...(tokens.account ? { account: tokens.account } : {}), detail: 'Connected and verified' });
+        finishAuth(session, 'connected', 'Connected and verified');
+        if (tokens.account) session.account = tokens.account;
       }).catch((error) => {
-        update({ state: now() >= session.expiresAt ? 'expired' : 'failed', detail: safeDetail(error) });
-      });
+        if (controller.signal.aborted) return;
+        const message = error instanceof Error ? error.message : '';
+        const state = now() >= session.expiresAt || /expired|timed out/i.test(message) ? 'expired'
+          : /authorization denied/i.test(message) ? 'denied' : 'failed';
+        finishAuth(session, state, state === 'failed' ? 'Sign-in could not be verified. Try again.' : undefined);
+      }).finally(() => pendingAuth.delete(authSessionId));
       return { ...session };
     },
     authSession(authSessionId) {
       const session = authSessions.get(authSessionId);
       if (!session) return null;
-      if (session.state !== 'connected' && session.state !== 'failed' && now() >= session.expiresAt) {
-        session.state = 'expired';
+      if (pendingAuth.has(authSessionId) && now() >= session.expiresAt) {
+        finishAuth(session, 'expired');
+        pendingAuth.get(authSessionId)?.abort();
+      }
+      return { ...session };
+    },
+    cancelOAuth(authSessionId) {
+      const session = authSessions.get(authSessionId);
+      if (!session) return null;
+      const pending = pendingAuth.get(authSessionId);
+      if (pending && !pending.signal.aborted) {
+        finishAuth(session, 'cancelled');
+        pending.abort();
       }
       return { ...session };
     },

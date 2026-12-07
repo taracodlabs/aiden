@@ -65,17 +65,8 @@ export async function runSetupWizard(): Promise<void> {
   const hw = detectHardware()
 
   // ── Ollama reachability check ─────────────────────────────────
-  let ollamaReachable = false
-  try {
-    const r = await fetch('http://127.0.0.1:11434/api/tags', {
-      signal: AbortSignal.timeout(3000),
-    })
-    ollamaReachable = r.ok
-  } catch {
-    // Ollama not running or not installed
-  }
-
-  if (!ollamaReachable) {
+  const inventory = await modelRouter.syncWithOllama()
+  if (inventory === 'unavailable') {
     markComplete(hw, {})
     console.log(`
 ┌─────────────────────────────────────────┐
@@ -94,7 +85,6 @@ export async function runSetupWizard(): Promise<void> {
     return
   }
 
-  modelRouter.syncWithOllama()
   const assessment = modelRouter.assessInstalledModels()
 
   const gpuLine = hw.appleSilicon

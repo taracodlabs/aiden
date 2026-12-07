@@ -253,3 +253,22 @@ describe('Workbench provider setup authority', () => {
     expect(authority.authSession(started.authSessionId)?.detail).toBe('Connected and verified');
   });
 });
+
+it('persists supported reasoning per conversation and separate default, and rejects unsupported options', async () => {
+  const { authority, config } = harness();
+  const providerId = 'chatgpt-plus';
+  const modelId = 'gpt-5.4-mini';
+  await authority.setDefaultModel({ providerId, modelId, reasoningEffort: 'low' });
+  await authority.setSessionModel({ sessionId: 'conversation-a', providerId, modelId, reasoningEffort: 'high' });
+  const a = await authority.snapshot('conversation-a');
+  const b = await authority.snapshot('conversation-b');
+  expect(a.sessionSelection).toEqual({ sessionId: 'conversation-a', providerId, modelId, reasoningEffort: 'high' });
+  expect(b.sessionSelection).toBeNull();
+  expect(b.defaultSelection).toEqual({ providerId, modelId, reasoningEffort: 'low' });
+  await authority.setSessionModel({ sessionId: 'conversation-a', providerId, modelId });
+  expect((await authority.snapshot('conversation-a')).sessionSelection?.reasoningEffort).toBe('high');
+  await expect(authority.setDefaultModel({ providerId: 'openai', modelId: 'gpt-5.4', reasoningEffort: 'high' })).rejects.toThrow('Unsupported reasoning effort');
+  expect(config.get('model.provider')).toBe(providerId);
+  await authority.setSessionModel({ sessionId: 'conversation-a', providerId, modelId, reasoningEffort: null });
+  expect((await authority.snapshot('conversation-a')).sessionSelection).not.toHaveProperty('reasoningEffort');
+});

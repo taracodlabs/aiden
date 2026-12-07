@@ -520,6 +520,10 @@ export async function deleteJobAsync(id: string): Promise<boolean> {
   });
 }
 
+export function getCronLogPath(id: string): string {
+  return path.join(_paths.logsDir, `${id}.log`);
+}
+
 export async function triggerJob(id: string): Promise<boolean> {
   if (process.env.AIDEN_DAEMON === '1') {
     throw new Error('Legacy cron execution is disabled in daemon mode; use Automation Run Now');
@@ -528,16 +532,17 @@ export async function triggerJob(id: string): Promise<boolean> {
   const exists = await getJob(id);
   if (!exists) return false;
   clearTimer(id);
-  await fireJob({
+  const record = await fireJob({
     paths:     _paths,
     jobId:     id,
     runAction: _runAction,
   });
-  const refreshed = await getJob(id);
+  refreshCacheFromState(await readCronState(_paths.stateFile));
+  const refreshed = getJob(id);
   if (refreshed && refreshed.enabled && refreshed.state === 'scheduled') {
     await armJobTimer(refreshed);
   }
-  return true;
+  return record !== null && refreshed?.lastRun === record.startedAt;
 }
 
 // ── Diagnostics + heartbeat ──────────────────────────────────────────────

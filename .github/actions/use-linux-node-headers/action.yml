@@ -1,0 +1,10 @@
+name: Use headers from the installed Linux Node distribution
+description: Supply the matching installed Node headers to native addon builds.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        node_root=$(node -p 'require("node:path").dirname(require("node:path").dirname(process.execPath))')
+        test -f "$node_root/include/node/node.h"
+        printf 'npm_config_nodedir=%s\n' "$node_root" >> "$GITHUB_ENV"

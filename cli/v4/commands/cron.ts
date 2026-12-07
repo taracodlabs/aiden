@@ -26,8 +26,7 @@
 
 import { promises as fsp } from 'node:fs';
 import * as fs   from 'node:fs';
-import * as path from 'node:path';
-import * as os   from 'node:os';
+import { getCronLogPath } from '../../../core/v4/cron/cronManager';
 
 import type { SlashCommand, SlashCommandContext } from '../commandRegistry';
 import { renderTable } from '../table';
@@ -56,7 +55,6 @@ import { importLegacyScheduledWorkflows } from '../../../core/v4/automation/lega
 import { createAutomationAuthority } from '../../../core/v4/automation/automationAuthority';
 
 const NAME_RE      = /^[A-Za-z0-9_-]+$/;
-const LOGS_DIR     = path.join(os.homedir(), '.aiden', 'cron-logs');
 const TAIL_LINES   = 100;
 
 // ── Quote-aware arg tokenizer ──────────────────────────────────────────────
@@ -207,7 +205,7 @@ function cmdShow(ctx: SlashCommandContext, args: string[]): void {
 async function cmdLogs(ctx: SlashCommandContext, args: string[]): Promise<void> {
   const job = resolveJob(args[0] ?? '');
   if (!job) { ctx.display.printError(`Job not found: ${args[0] ?? '(missing)'}`); return; }
-  const logPath = path.join(LOGS_DIR, `${job.id}.log`);
+  const logPath = getCronLogPath(job.id);
   if (!fs.existsSync(logPath)) {
     ctx.display.dim(`No log yet for ${job.description} (${shortId(job.id)}).`);
     return;
@@ -234,24 +232,28 @@ function cmdDisable(ctx: SlashCommandContext, args: string[]): void {
 }
 
 async function cmdStatus(ctx: SlashCommandContext): Promise<void> {
+  await writeCronStatus(line => ctx.display.write(line));
+}
+
+async function writeCronStatus(write: (line: string) => void): Promise<void> {
   const diag = await getDiagnostics();
-  ctx.display.info(`Aiden cron — ${AIDEN_CRON_BUILD}`);
-  ctx.display.write(`  schema version : ${diag.schemaVersion}\n`);
-  ctx.display.write(`  tick interval  : ${diag.tickMs}ms\n`);
-  ctx.display.write(`  fire timeout   : ${diag.timeoutMs}ms\n`);
-  ctx.display.write(`  heartbeat      : ${diag.heartbeatActive ? 'active' : 'idle'}\n`);
-  ctx.display.write(`  last heartbeat : ${diag.lastHeartbeatAt ?? 'never'}\n`);
-  ctx.display.write(`  skipped ticks  : ${diag.skippedTicks}\n`);
-  ctx.display.write(`  fires (boot)   : ${diag.firesStarted}\n`);
-  ctx.display.write(`  lock           : ${diag.lock.held ? 'held' : 'free'} (${diag.lock.path})\n`);
+  write(`Aiden cron — ${AIDEN_CRON_BUILD}\n`);
+  write(`  schema version : ${diag.schemaVersion}\n`);
+  write(`  tick interval  : ${diag.tickMs}ms\n`);
+  write(`  fire timeout   : ${diag.timeoutMs}ms\n`);
+  write(`  heartbeat      : ${diag.heartbeatActive ? 'active' : 'idle'}\n`);
+  write(`  last heartbeat : ${diag.lastHeartbeatAt ?? 'never'}\n`);
+  write(`  skipped ticks  : ${diag.skippedTicks}\n`);
+  write(`  fires (boot)   : ${diag.firesStarted}\n`);
+  write(`  lock           : ${diag.lock.held ? 'held' : 'free'} (${diag.lock.path})\n`);
   if (diag.recentFires.length > 0) {
-    ctx.display.write(`  recent fires:\n`);
+    write(`  recent fires:\n`);
     for (const r of diag.recentFires) {
       const tag = r.status === 'ok' ? '✓'
                 : r.status === 'warn' ? '∼'
                 : r.status === 'timeout' ? 'T'
                 : '✗';
-      ctx.display.write(
+      write(
         `    ${tag} [${r.jobId.slice(0, 8)}]  ${fmtTime(r.startedAt)}  ${r.durationMs}ms` +
         `${r.error ? '  ' + r.error.slice(0, 60) : ''}\n`,
       );
@@ -415,6 +417,7 @@ export async function runCronSubcommand(
   switch (action) {
     case 'add':                return cmdCliAdd(argv as unknown as CronAddArgs, out, err);
     case 'list':               return cmdCliList(out);
+    case 'status':             await writeCronStatus(out); return 0;
     case 'show':               return cmdCliShow(args[0], out, err);
     case 'remove': case 'rm':  return cmdCliRemove(args[0], out, err);
     case 'enable':             return cmdCliEnable(args[0], out, err);
@@ -423,7 +426,7 @@ export async function runCronSubcommand(
     case 'logs':               return cmdCliLogs(args[0], out, err);
     default:
       err(`Unknown cron action: ${action}\n`);
-      err('Actions: add, list, show <id>, remove <id>, enable <id>, disable <id>, run <id>, logs <id>\n');
+      err('Actions: add, list, status, show <id>, remove <id>, enable <id>, disable <id>, run <id>, logs <id>\n');
       return 2;
   }
 }
@@ -547,9 +550,13 @@ async function cmdCliRun(ref: string | undefined, out: (s: string) => void, err:
   if (!job) { err(`cron run: not found: ${ref}\n`); return 1; }
   out(`cron run: triggering ${job.id} (${job.description})...\n`);
   const ok = await triggerJob(job.id);
-  if (!ok) { err('cron run: trigger failed\n'); return 1; }
-  const fresh = getJob(job.id);
-  out(`cron run: done — lastResult=${fresh?.lastResult ?? 'unknown'}\n`);
+  if (!ok) { err('cron run: no completed fire was recorded\n'); return 1; }
+  const result = getJob(job.id)?.lastResult;
+  if (result !== 'ok' && result !== 'warn') {
+    err(`cron run: lastResult=${result ?? 'unknown'}\n`);
+    return 1;
+  }
+  out(`cron run: done — lastResult=${result}\n`);
   return 0;
 }
 
@@ -557,7 +564,7 @@ async function cmdCliLogs(ref: string | undefined, out: (s: string) => void, err
   if (!ref) { err('cron logs: id or name required\n'); return 2; }
   const job = resolveJob(ref);
   if (!job) { err(`cron logs: not found: ${ref}\n`); return 1; }
-  const logPath = path.join(LOGS_DIR, `${job.id}.log`);
+  const logPath = getCronLogPath(job.id);
   if (!fs.existsSync(logPath)) {
     out(`No log yet for ${job.id} (${job.description}).\n`);
     return 0;

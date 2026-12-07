@@ -14,6 +14,8 @@
  * Status: PHASE 3.
  */
 
+import { scrubString } from '../../core/v4/logger/redact';
+
 /**
  * Format a raw response body for inclusion in the user-facing error
  * message. Recognises three JSON envelope shapes and falls back to the
@@ -29,7 +31,7 @@
  *      `{"detail": "The 'gpt-5.1-codex-max' model is not supported..."}`)
  *
  * Truncates to 300 chars to keep multi-line responses from blowing
- * up the user's terminal — full body remains on `error.raw` for
+ * up the user's terminal — sanitized diagnostics remain on `error.raw` for
  * programmatic consumers / `aiden doctor --providers` deep mode.
  */
 export function formatRawForMessage(raw: unknown): string | null {
@@ -82,15 +84,42 @@ function composeMessage(message: string, raw: unknown): string {
   return tail ? `${message}: ${tail}` : message;
 }
 
+const SENSITIVE_DIAGNOSTIC_KEY = /^(?:authorization|proxy[-_]authorization|cookie|set[-_]cookie|(?:x[-_])?api[-_]?key|(?:access[-_]|refresh[-_])?token|password|secret|credential)$/i;
+
+function diagnosticText(text: string, secrets: readonly string[]): string {
+  for (const secret of secrets) if (secret) text = text.split(secret).join('[REDACTED]');
+  return scrubString(text).slice(0, 4000);
+}
+
+function diagnosticValue(value: unknown, secrets: readonly string[], depth = 0, budget = { nodes: 256 }): unknown {
+  if (depth > 8 || budget.nodes-- <= 0) return '[omitted]';
+  if (typeof value === 'string') return diagnosticText(value, secrets);
+  if (value == null || typeof value === 'boolean' || typeof value === 'number') return value;
+  if (Array.isArray(value)) return value.slice(0, 64).map(item => diagnosticValue(item, secrets, depth + 1, budget));
+  if (value instanceof Error) {
+    return { name: diagnosticText(value.name, secrets), message: diagnosticText(value.message, secrets),
+      cause: diagnosticValue((value as Error & { cause?: unknown }).cause, secrets, depth + 1, budget) };
+  }
+  if (typeof value !== 'object') return '[omitted]';
+  return Object.fromEntries(Object.entries(value).slice(0, 64).map(([key, item]) => [
+    diagnosticText(key, secrets),
+    SENSITIVE_DIAGNOSTIC_KEY.test(key) ? '[REDACTED]' : diagnosticValue(item, secrets, depth + 1, budget),
+  ]));
+}
+
 export class ProviderError extends Error {
+  readonly raw?: unknown;
   constructor(
     message: string,
     public readonly providerName: string,
     public readonly statusCode?: number,
-    public readonly raw?: unknown,
+    raw?: unknown,
     public readonly retryable: boolean = false,
+    secrets: readonly string[] = [],
   ) {
-    super(composeMessage(message, raw));
+    const safeRaw = diagnosticValue(raw, secrets);
+    super(composeMessage(diagnosticText(message, secrets), safeRaw));
+    this.raw = safeRaw;
     this.name = 'ProviderError';
   }
 }
@@ -130,13 +159,14 @@ export class ProviderPhaseTimeoutError extends ProviderTimeoutError {
 
 /** Thrown after retries are exhausted on HTTP 429. Caller may pause and retry. */
 export class ProviderRateLimitError extends ProviderError {
-  constructor(providerName: string, raw?: unknown) {
+  constructor(providerName: string, raw?: unknown, secrets: readonly string[] = []) {
     super(
       `Provider ${providerName} rate limited`,
       providerName,
       429,
       raw,
       true,
+      secrets,
     );
     this.name = 'ProviderRateLimitError';
   }

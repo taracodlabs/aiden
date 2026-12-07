@@ -103,6 +103,8 @@ export interface DetectOptions {
    * to keep deterministic timing. Default false.
    */
   skipOllamaProbe?: boolean;
+  /** Probe Local at boot only when the profile has explicitly selected it. */
+  probeConfiguredLocalOnly?: boolean;
 }
 
 /**
@@ -300,16 +302,22 @@ export async function detectAvailableProviders(
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.ollamaTimeoutMs ?? 80;
 
-  // Run the four independent probes in parallel — Ollama is the only
+  const config = readConfigProviders(opts.paths.configYaml);
+  const probeLocal = () => probeOllamaQuick({ fetchImpl, timeoutMs });
+  const localStatus = opts.skipOllamaProbe
+    ? Promise.resolve(false)
+    : opts.probeConfiguredLocalOnly
+      ? config.then(({ provider }) => PROVIDERS.some((entry) => entry.id === provider && entry.kind === 'local') && probeLocal())
+      : probeLocal();
+
+  // Run the independent probes in parallel — Ollama is the only
   // one that can take real wall time, but capping it at 80 ms keeps
   // total detection cost under the 100 ms budget on every realistic host.
   const [envVars, oauthTokens, ollamaReachable, cfg] = await Promise.all([
     Promise.resolve(detectEnvVars(env)),
     detectOAuthTokens(opts.paths),
-    opts.skipOllamaProbe
-      ? Promise.resolve(false)
-      : probeOllamaQuick({ fetchImpl, timeoutMs }),
-    readConfigProviders(opts.paths.configYaml),
+    localStatus,
+    config,
   ]);
 
   const hasAnyProvider =

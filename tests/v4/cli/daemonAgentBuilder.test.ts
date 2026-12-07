@@ -145,6 +145,20 @@ describe('buildDaemonAgentBuilder — construction', () => {
     });
   });
 
+  it('resolves Chat with its current endpoint configuration and never substitutes a different adapter', async () => {
+    const providerConfig = { get: vi.fn(() => undefined) };
+    const { deps, resolver } = stubDeps({ providerConfig });
+    const builder = buildDaemonAgentBuilder(deps);
+    const input = stubInput({ executionMode: 'chat',
+      resolvedModel: { provider: 'custom_openai', model: 'owned-chat-model', source: 'trigger' } });
+    await builder(input);
+    expect(resolver.resolve).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'custom_openai', modelId: 'owned-chat-model', config: providerConfig,
+    }));
+    resolver.resolve.mockRejectedValueOnce(new Error('synthetic credential rejected'));
+    await expect(builder(input)).rejects.toThrow('The selected Chat model could not start');
+  });
+
   it('falls back to fallbackAdapter when resolver.resolve throws', async () => {
     const { deps, fallback } = stubDeps();
     deps.resolver.resolve = vi.fn(async () => { throw new Error('no creds'); });
