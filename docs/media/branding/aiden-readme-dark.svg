@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="552" height="166" viewBox="0 0 552 166" role="img" aria-labelledby="title description">
+  <title id="title">Aiden</title>
+  <desc id="description">Autonomous Work Engine. Plans. Acts. Recovers. Proves the result.</desc>
+  <g transform="translate(16 16) scale(0.21) translate(-362 -231)" fill="#ff2116">
+    <path d="M632 231H784L1053 864H886L833 738H531L477 864H362L422 724H827L816 698H433L439 684H810L799 657H451L457 643H793L781 616H602L755 245H733L573 616H556L716 245H689L529 616H512L671 245H642L484 616H468ZM624 601H775L706 412ZM715 392L909 849H931L727 362ZM735 342L949 849H972L747 312ZM755 292L990 849H1013L767 262ZM432 738L384 849H402L450 738ZM467 738L419 849H437L485 738ZM502 738L454 849H467L515 738Z" fill-rule="evenodd"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f0f6fc">
+    <text x="199" y="69" font-size="62" font-weight="700" letter-spacing="1">AIDEN</text>
+    <text x="200" y="108" font-size="26">Autonomous Work Engine</text>
+    <text x="200" y="138" font-size="17" fill="#c9d1d9">Plans. Acts. Recovers. Proves the result.</text>
+  </g>
+</svg>

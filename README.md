@@ -2,20 +2,7 @@
 
 # Aiden
 
-<pre align="center" aria-label="Aiden ASCII wordmark and product tagline">
-█████╗  ██╗██████╗ ███████╗███╗   ██╗
-██╔══██╗██║██╔══██╗██╔════╝████╗  ██║
-███████║██║██║  ██║█████╗  ██╔██╗ ██║
-██╔══██║██║██║  ██║██╔══╝  ██║╚██╗██║
-██║  ██║██║██████╔╝███████╗██║ ╚████║
-╚═╝  ╚═╝╚═╝╚═════╝ ╚══════╝╚═╝  ╚═══╝
-
-Autonomous Work Engine — plans, acts, recovers, and proves the result
-Bundled Skills · durable tools · multiple providers · connected channels · AGPL-3.0
-Windows x64 npm release · Node.js 20 and 22
-</pre>
-
-<img src="docs/media/branding/aiden-autonomous-work-engine.png" alt="Aiden — Autonomous Work Engine. Plans, acts, recovers, and proves the result. Built by TARACOD." width="100%" />
+![Aiden: Autonomous Work Engine. Plans. Acts. Recovers. Proves the result.](docs/media/branding/aiden-readme-dark.svg#gh-dark-mode-only)![Aiden: Autonomous Work Engine. Plans. Acts. Recovers. Proves the result.](docs/media/branding/aiden-readme-light.svg#gh-light-mode-only)
 
 Give Aiden a goal. It can work across your files, terminal, browser, supported applications, APIs, repositories, and connected services to get the job done.
 
@@ -117,6 +104,19 @@ Give Aiden a goal. It can work across your files, terminal, browser, supported a
 </div>
 
 <br>
+
+<pre align="center" aria-label="Aiden ASCII wordmark and product tagline">
+█████╗  ██╗██████╗ ███████╗███╗   ██╗
+██╔══██╗██║██╔══██╗██╔════╝████╗  ██║
+███████║██║██║  ██║█████╗  ██╔██╗ ██║
+██╔══██║██║██║  ██║██╔══╝  ██║╚██╗██║
+██║  ██║██║██████╔╝███████╗██║ ╚████║
+╚═╝  ╚═╝╚═╝╚═════╝ ╚══════╝╚═╝  ╚═══╝
+
+Autonomous Work Engine — plans, acts, recovers, and proves the result
+Bundled Skills · durable tools · multiple providers · connected channels · AGPL-3.0
+Windows x64 npm release · Node.js 20 and 22
+</pre>
 
 <img width="929" height="673" alt="Aiden terminal interface" src="https://github.com/user-attachments/assets/78224b1f-5517-4865-9142-48dd0a68fb46" />
 
