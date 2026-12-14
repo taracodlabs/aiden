@@ -2,6 +2,19 @@
 
 # Aiden
 
+<pre align="center" aria-label="Aiden ASCII wordmark and product tagline">
+█████╗  ██╗██████╗ ███████╗███╗   ██╗
+██╔══██╗██║██╔══██╗██╔════╝████╗  ██║
+███████║██║██║  ██║█████╗  ██╔██╗ ██║
+██╔══██║██║██║  ██║██╔══╝  ██║╚██╗██║
+██║  ██║██║██████╔╝███████╗██║ ╚████║
+╚═╝  ╚═╝╚═╝╚═════╝ ╚══════╝╚═╝  ╚═══╝
+
+Autonomous Work Engine — plans, acts, recovers, and proves the result
+Bundled Skills · durable tools · multiple providers · connected channels · AGPL-3.0
+Windows x64 npm release · Node.js 20 and 22
+</pre>
+
 <img src="docs/media/branding/aiden-autonomous-work-engine.png" alt="Aiden — Autonomous Work Engine. Plans, acts, recovers, and proves the result. Built by TARACOD." width="100%" />
 
 Give Aiden a goal. It can work across your files, terminal, browser, supported applications, APIs, repositories, and connected services to get the job done.
@@ -95,11 +108,8 @@ Give Aiden a goal. It can work across your files, terminal, browser, supported a
 <div align="center">
   <p><strong>Our Sponsor</strong></p>
   <a href="https://mangoproxy.com/prod-isp-static/?utm_source=taracodlabs&amp;utm_medium=partner&amp;utm_campaign=taracodlabs_github">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/media/sponsors/mangoproxy-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/media/sponsors/mangoproxy-light.png">
-      <img src="docs/media/sponsors/mangoproxy-light.png" alt="MangoProxy" width="220">
-    </picture>
+    <img src="docs/media/sponsors/mangoproxy-dark.png#gh-dark-mode-only" alt="MangoProxy" width="220">
+    <img src="docs/media/sponsors/mangoproxy-light.png#gh-light-mode-only" alt="MangoProxy" width="220">
   </a>
   <br><br>
   <p>MangoProxy is a reliable proxy provider offering residential, ISP, datacenter, and mobile proxies for web scraping, automation, data collection, and multi-account management. With 90M+ IPs worldwide, HTTP/HTTPS/SOCKS5 support, and flexible rotation options, MangoProxy helps users manage their online tasks efficiently and securely.</p>
@@ -908,11 +918,8 @@ Aiden is free and open source. If it saves you time or you want it to keep getti
 
 <div align="center">
   <a href="https://mangoproxy.com/prod-isp-static/?utm_source=taracodlabs&amp;utm_medium=partner&amp;utm_campaign=taracodlabs_github">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/media/sponsors/mangoproxy-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/media/sponsors/mangoproxy-light.png">
-      <img src="docs/media/sponsors/mangoproxy-light.png" alt="MangoProxy" width="180">
-    </picture>
+    <img src="docs/media/sponsors/mangoproxy-dark.png#gh-dark-mode-only" alt="MangoProxy" width="180">
+    <img src="docs/media/sponsors/mangoproxy-light.png#gh-light-mode-only" alt="MangoProxy" width="180">
   </a>
   <p>Thank you to MangoProxy for supporting Aiden's independent open-source development.</p>
   <p><strong>Use promo code: <code>TARACOD</code></strong></p>
