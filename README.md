@@ -107,9 +107,9 @@ Give Aiden a goal. It can work across your files, terminal, browser, supported a
 
 <div align="center">
   <p><strong>Our Sponsor</strong></p>
-  <a href="https://mangoproxy.com/prod-isp-static/?utm_source=taracodlabs&amp;utm_medium=partner&amp;utm_campaign=taracodlabs_github">
-    <img src="docs/media/sponsors/mangoproxy-universal-220.png" alt="MangoProxy" width="220">
-  </a>
+
+![MangoProxy logo for dark mode](docs/media/sponsors/mangoproxy-dark-220.png#gh-dark-mode-only)![MangoProxy logo for light mode](docs/media/sponsors/mangoproxy-light-220.png#gh-light-mode-only)
+
   <br><br>
   <p>MangoProxy is a reliable proxy provider offering residential, ISP, datacenter, and mobile proxies for web scraping, automation, data collection, and multi-account management. With 90M+ IPs worldwide, HTTP/HTTPS/SOCKS5 support, and flexible rotation options, MangoProxy helps users manage their online tasks efficiently and securely.</p>
   <p><strong>Use promo code: <code>TARACOD</code></strong></p>
@@ -916,9 +916,9 @@ https://github.com/user-attachments/assets/5e7011a5-630d-43bd-8ed3-67084c7645db
 Aiden is free and open source. If it saves you time or you want it to keep getting better, sponsorship helps cover server costs, API testing, infrastructure, and the time required to keep shipping.
 
 <div align="center">
-  <a href="https://mangoproxy.com/prod-isp-static/?utm_source=taracodlabs&amp;utm_medium=partner&amp;utm_campaign=taracodlabs_github">
-    <img src="docs/media/sponsors/mangoproxy-universal-180.png" alt="MangoProxy" width="180">
-  </a>
+
+![MangoProxy logo for dark mode](docs/media/sponsors/mangoproxy-dark-180.png#gh-dark-mode-only)![MangoProxy logo for light mode](docs/media/sponsors/mangoproxy-light-180.png#gh-light-mode-only)
+
   <p>Thank you to MangoProxy for supporting Aiden's independent open-source development.</p>
   <p><strong>Use promo code: <code>TARACOD</code></strong></p>
   <p><a href="https://mangoproxy.com/prod-isp-static/?utm_source=taracodlabs&amp;utm_medium=partner&amp;utm_campaign=taracodlabs_github">Explore MangoProxy's static ISP proxies</a></p>
