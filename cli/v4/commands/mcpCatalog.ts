@@ -177,6 +177,24 @@ export const MCP_CATALOG: readonly CatalogEntry[] = [
     sourceUrl: 'https://github.com/github/github-mcp-server',
     securityNotes: 'Browser device-code OAuth (no PAT, no secret). Grants access to your GitHub per the scopes you approve. After adding, run `/mcp auth github`.',
   },
+  {
+    slug: 'floo',
+    name: 'Floo (remote)',
+    description: 'Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP (40 tools).',
+    transport: 'streamable',
+    auth: 'oauth',
+    baseUrl: 'https://api.getfloo.com/mcp',
+    // No static OAuth client block: unlike GitHub, Floo carries no
+    // pre-registered device-flow client here, so `/mcp auth floo` uses the
+    // standard discovery flow. Floo also accepts a Floo API key as a Bearer
+    // token (env var FLOO_KEY) for manual `/mcp add` setups.
+    // Not yet proven end-to-end from Aiden, so this entry is honestly
+    // unverified: it is never offered as one-tap `/mcp connect`; use the
+    // manual catalog add + auth path.
+    oauthVerified: false,
+    sourceUrl: 'https://getfloo.com/docs/guides/mcp',
+    securityNotes: 'Remote server. After adding, run `/mcp auth floo`, or use a Floo API key as a Bearer token (FLOO_KEY). Its tools can create, deploy and manage production apps and their data on your Floo account, so add it only if you want the agent to do that.',
+  },
 ] as const;
 
 /** Look up a catalog entry by slug (case-insensitive). */

@@ -56,9 +56,9 @@ function buildCtx(args: string[], client: unknown, extra: Partial<SlashCommandCo
 const text = (d: any) => d.out.join('\n');
 
 describe('MCP catalog — data integrity', () => {
-  it('slugs are unique, slug-safe, and 9 entries are seeded', () => {
+  it('slugs are unique, slug-safe, and 10 entries are seeded', () => {
     const slugs = MCP_CATALOG.map((e) => e.slug);
-    expect(slugs.length).toBe(9);
+    expect(slugs.length).toBe(10);
     expect(new Set(slugs).size).toBe(slugs.length); // unique
     for (const s of slugs) expect(s).toMatch(/^[a-z0-9]+$/);
   });
