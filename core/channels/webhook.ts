@@ -50,7 +50,7 @@ export class WebhookAdapter implements ChannelAdapter {
   private app:            Express | null
 
   constructor(app?: Express) {
-    this.secret         = process.env.WEBHOOK_SECRET            ?? ''
+    this.secret         = (process.env.WEBHOOK_SECRET ?? '').trim()
     const rawOrigins    = process.env.WEBHOOK_ALLOWED_ORIGINS   ?? ''
     this.allowedOrigins = rawOrigins
       ? rawOrigins.split(',').map(s => s.trim()).filter(Boolean)
@@ -76,7 +76,7 @@ export class WebhookAdapter implements ChannelAdapter {
     }
 
     if (!this.secret) {
-      this.log.info('Disabled — set WEBHOOK_SECRET to enable')
+      this.log.warn('WEBHOOK_SECRET is unset or empty — refusing to accept unauthenticated webhook requests (POST /api/webhook will return 503 until WEBHOOK_SECRET is configured)')
       // Register the route but return 503 so callers get a clear error
       this.app.post('/api/webhook', (_req: Request, res: Response) => {
         res.status(503).json({ error: 'Webhook disabled — set WEBHOOK_SECRET to enable' })
