@@ -1103,26 +1103,38 @@ async function checkProviderAuthAuthority(input: {
     }
   }
 
+  if (provider && !provider.apiKeyEnvVar && !provider.oauth) {
+    return {
+      ...fallback,
+      passed: true,
+      message: `${provider.displayName} is configured locally (no API key required)${modelId ? ` · ${modelId}` : ''}`,
+      suggestion: undefined,
+    };
+  }
+
   return fallback;
 }
 
 export async function checkOllamaReachable(opts: {
   fetchImpl: typeof fetch;
   timeoutMs: number;
+  env?: NodeJS.ProcessEnv;
 }): Promise<CheckResult> {
   const t0 = Date.now();
+  const configured = (opts.env?.OLLAMA_HOST ?? opts.env?.OLLAMA_BASE_URL ?? '').trim();
+  const baseUrl = (configured || 'http://localhost:11434').replace(/\/+$/, '');
   const fallback: CheckResult = {
     name: 'ollama reachable',
     group: 'Inference',
     passed: false,
-    message: 'no response from http://localhost:11434',
+    message: `no response from ${baseUrl}`,
     suggestion: 'install Ollama from https://ollama.com or skip if you only use cloud providers',
     durationMs: Date.now() - t0,
   };
   return withTimeout(
     (async () => {
       try {
-        const res = await opts.fetchImpl('http://localhost:11434/api/tags');
+        const res = await opts.fetchImpl(`${baseUrl}/api/tags`);
         if (!res.ok) {
           return {
             ...fallback,
@@ -1134,7 +1146,9 @@ export async function checkOllamaReachable(opts: {
           name: 'ollama reachable',
           group: 'Inference',
           passed: true,
-          message: 'Ollama responding on :11434',
+          message: baseUrl === 'http://localhost:11434'
+            ? 'Ollama responding on :11434'
+            : `Ollama responding at ${baseUrl}`,
           durationMs: Date.now() - t0,
         };
       } catch (err) {
@@ -1563,7 +1577,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   const results: CheckResult[] = [];
   results.push(await checkConfigFile(paths));
   let providerAuth = await checkProviderAuthAuthority({ env, paths, readiness: opts.readinessProjection });
-  let ollama = await checkOllamaReachable({ fetchImpl, timeoutMs });
+  let ollama = await checkOllamaReachable({ fetchImpl, timeoutMs, env });
   if (!providerAuth.passed && ollama.passed) {
     providerAuth = {
       ...providerAuth,
