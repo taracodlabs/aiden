@@ -926,6 +926,13 @@ Aiden is free and open source. If it saves you time or you want it to keep getti
 
 [![Sponsor via Razorpay](https://img.shields.io/badge/Sponsor-Razorpay-3395FF?style=for-the-badge&logo=razorpay&logoColor=white)](https://razorpay.me/@whitelotus9625)
 
+
+[![Support Aiden](https://img.shields.io/badge/Support-Aiden-FF6B35?style=for-the-badge)](https://aiden.taracod.com/support)
+
+[Support page](https://aiden.taracod.com/support) · [Razorpay](https://razorpay.me/@whitelotus9625) · [PayPal](https://www.paypal.com/ncp/payment/7UDFA7DNE5MTY)
+
+Corporate sponsorship enquiries: [contact@taracod.com](mailto:contact@taracod.com?subject=Aiden%20corporate%20sponsorship).
+
 Even a one-time tip or a star on the repository is appreciated.
 
 Additional sponsors and technology partners are welcome. Contact [contact@taracod.com](mailto:contact@taracod.com) to discuss a partnership.
