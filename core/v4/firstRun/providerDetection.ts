@@ -164,6 +164,16 @@ async function detectOAuthTokens(paths: AidenPaths): Promise<string[]> {
 }
 
 /**
+ * Resolve the Ollama base URL from environment overrides, defaulting to
+ * http://localhost:11434 (with a 127.0.0.1 fallback when probing default
+ * localhost to avoid IPv6 ::1 ECONNREFUSED on Windows).
+ */
+function resolveOllamaBaseUrl(env?: NodeJS.ProcessEnv): string {
+  const configured = (env?.OLLAMA_HOST ?? env?.OLLAMA_BASE_URL ?? '').trim();
+  return (configured || 'http://localhost:11434').replace(/\/+$/, '');
+}
+
+/**
  * Quick local probe of an Ollama daemon. Hard-aborts at `timeoutMs`
  * so a slow loopback (e.g. WSL2 mirror mode warming up) never delays
  * boot past the budget.
@@ -171,20 +181,28 @@ async function detectOAuthTokens(paths: AidenPaths): Promise<string[]> {
 async function probeOllamaQuick(opts: {
   fetchImpl: typeof fetch;
   timeoutMs: number;
+  env?: NodeJS.ProcessEnv;
 }): Promise<boolean> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
-  try {
-    const res = await opts.fetchImpl(
-      'http://localhost:11434/api/tags',
-      { signal: ctrl.signal },
-    );
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
+  const baseUrl = resolveOllamaBaseUrl(opts.env);
+  const candidates = baseUrl === 'http://localhost:11434'
+    ? [baseUrl, 'http://127.0.0.1:11434']
+    : [baseUrl];
+  for (const candidate of candidates) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
+    try {
+      const res = await opts.fetchImpl(
+        `${candidate}/api/tags`,
+        { signal: ctrl.signal },
+      );
+      if (res.ok) return true;
+    } catch {
+      // Try next loopback candidate if any.
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return false;
 }
 
 /**
@@ -303,7 +321,7 @@ export async function detectAvailableProviders(
   const timeoutMs = opts.ollamaTimeoutMs ?? 80;
 
   const config = readConfigProviders(opts.paths.configYaml);
-  const probeLocal = () => probeOllamaQuick({ fetchImpl, timeoutMs });
+  const probeLocal = () => probeOllamaQuick({ fetchImpl, timeoutMs, env });
   const localStatus = opts.skipOllamaProbe
     ? Promise.resolve(false)
     : opts.probeConfiguredLocalOnly
@@ -320,17 +338,24 @@ export async function detectAvailableProviders(
     config,
   ]);
 
+  const configuredLocalProvider =
+    !!cfg.provider &&
+    PROVIDERS.some((entry) => entry.id === cfg.provider && entry.kind === 'local');
+
   const hasAnyProvider =
     envVars.length > 0 ||
     oauthTokens.length > 0 ||
     ollamaReachable ||
-    cfg.configuredProviders.length > 0;
+    cfg.configuredProviders.length > 0 ||
+    (configuredLocalProvider && !!cfg.model);
 
   let configuredProviderHasCredentials = false;
   if (cfg.provider) {
     const want = configProviderCredentialKeys(cfg.provider);
     const envHit = want.envVars.some((v) =>
-      v === '__OLLAMA_REACHABLE__' ? ollamaReachable : envVars.includes(v),
+      v === '__OLLAMA_REACHABLE__'
+        ? (ollamaReachable || (configuredLocalProvider && !!cfg.model))
+        : envVars.includes(v),
     );
     const oauthHit = want.oauthIds.some((id) => oauthTokens.includes(id));
     // Inline `providers.<id>.apiKey` in config.yaml is also a valid
